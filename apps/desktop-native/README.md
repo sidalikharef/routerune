@@ -1,10 +1,30 @@
-# RouteRune native desktop preview
+# RouteRune native desktop (development)
 
-Compact cross-platform Rust UI using egui/eframe's native OpenGL glow renderer, no embedded browser, Tauri, Electron, or webview. Original logo copied from repository assets/logo.svg and rendered locally. Three tabs (Connect, Subscribe, Contact us), navy/mint color scheme, no UI animation, no continuous status polling, event-driven repaint. The window starts at 360×440 logical pixels, supports scaling and standard keyboard navigation. Native tray menu offers Open, current preview status, disabled Connect/Disconnect, and Quit. On Windows double-click opens the window.
+Compact cross-platform Rust UI using egui/eframe's native OpenGL glow renderer, no embedded browser, Tauri, Electron, or webview. Original logo copied from repository assets/logo.svg and rendered locally. Three tabs (Connect, Subscribe, Contact us), navy/mint color scheme, no UI animation, local status polling only during a managed connection, event-driven repaint. The window starts at 360×440 logical pixels, supports scaling and standard keyboard navigation. Native tray menu offers Open, a prompt to open the live status window, and Quit. On Windows double-click opens the window.
 
 ## Safety and scope
 
-This is a planning UI, not a functioning tunnel. The Linux helper currently supports dry-run JSON plans only. Enter an operator-provided relay identifier and existing config file path. No relay directory/server is assumed. The app invokes only `routerune connect --id ID --config PATH --dry-run --json` or `routerune disconnect --id ID --dry-run --json`. It checks plan version, action, status, connected=false and changes_applied=false, never invokes privileged operations, never reads or logs private keys, and never shows a connected badge. It displays only plan metadata, not raw config or commands. Set ROUTERUNE_HELPER to the absolute path of your trusted local helper if not already on PATH. Windows connection functionality is explicitly unavailable pending a separately validated Windows WireGuard adapter.
+The Linux Connect tab now requests activation/deactivation of a **dedicated, user-imported NetworkManager WireGuard profile** using the operating system's existing permissions (no elevated desktop process, no shell, no private-key reads). This is a **personal full-device VPN test**, not game-only routing, and may affect all Internet traffic and DNS. The game-route workspace and experimental isolated helper are still dry-run only; Windows live connectivity is not implemented.
+
+### Fedora first connection (Proton or your own relay)
+
+1. Download your own authorized WireGuard `.conf` using [Proton's official configuration instructions](https://protonvpn.com/support/wireguard-configurations), or use your own relay configuration. Keep it private and local. No RouteRune account or paid service is required.
+2. On your **local desktop**, import it in NetworkManager using the [official Linux setup guide](https://protonvpn.com/support/wireguard-linux). If using the terminal (replace the path and exact profile name):
+
+   ```sh
+   nmcli connection import type wireguard file "$HOME/Downloads/my-proton.conf"
+   nmcli -f NAME,UUID,TYPE,DEVICE connection show
+   nmcli connection modify uuid YOUR_PROFILE_UUID connection.autoconnect no
+   # Only if the imported profile is already active:
+   nmcli connection down uuid YOUR_PROFILE_UUID
+   ```
+
+   The import may activate a VPN. Do not do this over a remote/SSH connection; stop other active VPNs first. Use a dedicated profile exclusively in RouteRune. No change is made to existing profiles by the app.
+3. Launch RouteRune. Click **Find WireGuard profiles**, choose your dedicated profile, confirm the routing scope, and click **Connect WireGuard**. NetworkManager may require authorization through the normal OS permissions. The app never calls sudo or asks for passwords.
+4. Optionally tick the explicit Proton `ip.me` IPv4 HTTPS verification box (or click the verification button later). `curl` is required for this optional check; it binds the request to the exact interface, disables proxies and redirects, and checks a valid IP response. The IP is not stored or displayed. Proton sees the request; no automatic telemetry. A successful result is traffic evidence, not a numeric handshake timestamp, game RTT, IPv6/DNS leak or kill-switch guarantee. A failed check leaves active/unverified status rather than pretending the tunnel works.
+5. Click **Disconnect**. The app checks NetworkManager for inactivity and prevents normal quit during a managed or uncertain connection. If the app is killed, use system network settings or `nmcli connection down uuid YOUR_PROFILE_UUID` to disconnect. The app refuses already-active profiles, refuses autoconnect, and does not delete or edit profiles. Do not run multiple controllers against the same profile.
+
+The existing optional game-route planner invokes only `routerune connect --id ID --config PATH --dry-run --json` and `routerune disconnect --id ID --dry-run --json`. It validates the planning response; it never applies game routes. Set `ROUTERUNE_HELPER` to a trusted helper path for preview, independent of the NetworkManager connection mode.
 
 Release signup is entirely optional. Set ROUTERUNE_RELEASE_URL to the trusted HTTPS origin of the Go release-mail service. Until configured, submission is disabled. An explicit opt-in posts only email and consent to /subscribe. Accepted 202 means request accepted, not email delivery or confirmed enrollment. Email is not persisted by this client. The backend is not deployed or delivery-verified. No mandatory accounts, tracking, billing, telemetry, or credentials.
 
@@ -24,7 +44,7 @@ Windows: use the stable MSVC Rust toolchain and Visual Studio C++ build tools, t
 
 ## Verification status
 
-Draft preview. Rust stable 1.101.0 recovered locally: Cargo.lock generated, cargo fmt --all --check passed, core tests passed 4/4 on Linux (including a synthetic helper asserting the exact dry-run CLI arguments and rejecting mismatched route identities), Linux cargo check --locked --no-default-features --features gui passed, and cargo build --locked --release --no-default-features --features gui produced a 14 MB optimized Linux executable (tray disabled). No display server was available for a visual launch. Default tray cargo check was blocked by missing glib-2.0.pc (GTK3 system development headers), not by a verified Rust source failure. Hosted run 52263615207 passed native tray compilation on Linux and Windows, produced the Windows release-preview artifact, and was building Linux release preview. These results concern the prior revision; the hardened follow-up triggers a new matrix. Physical desktop tray/rendering and live tunnel behavior remain unverified. The app does not change the network or make requests without explicit user action. Build and visual acceptance are required before release.
+Development status: core and GUI builds are tested in native CI. The isolated Linux acceptance workflow uses a disposable container, generated local WireGuard keys, private peer, actual NetworkManager activation, ping through the tunnel, kernel handshake timestamp and verified deactivation. It does not validate a real Proton account, public game RTT, GNOME tray hardware, or Windows live connectivity. Those require owner/device testing.
 
 
 ## Preview artifacts and Fedora packaging
@@ -37,7 +57,7 @@ The application creates no system configuration, services or autostart entries. 
 
 ## Future authenticated helper boundary
 
-The current UI accepts only selected relay identity plus validated version-1 planning output; it invokes no apply action and has no privileged/network write path. Before enabling actual Connect, a separate OS-specific adapter must authenticate the privileged local helper/peer (e.g. root-owned Unix socket with peer credential validation, Windows restricted named pipe with SID validation), use a versioned request/response schema, verify the exact selected relay and operation, expose observed connection state, and prove recovery/rollback before UI activation. An exit code or unvalidated helper string must never produce a connected badge. Windows remains unavailable for connection and Linux only previews dry-run plans until that separate boundary is verified.
+The optional game-route planner still accepts only validated dry-run output. The separate Linux personal test uses NetworkManager as the existing OS privilege boundary. A game-specific adapter still needs authenticated helper operations and real-device rollback acceptance. Windows remains unavailable for live connectivity.
 ## Game and region workspace
 
 Connect starts with CS2 and a Direct / no route applied selection. Choose a custom lowercase game identifier (letters, digits, hyphens or underscores) or a preferred region. There is no bundled relay directory. A region filters manual relay choices, and is only a tie-break preference for the offline measured-route policy. It cannot override evidence.
@@ -46,7 +66,7 @@ Connect starts with CS2 and a Direct / no route applied selection. Choose a cust
 2. Review the exact staged metadata and explicitly check the relays you have provider permission to use and whose matching local WireGuard profile you have independently verified. Click **Import reviewed relays** for the selected game. The directory library validates exact approval, uniqueness, identifiers and private addresses. Unchecked rows are excluded. Switching games requires separate authorization; approved metadata remains only in this process, not on disk.
 3. Choose a manual local profile (unmeasured) or an imported relay. Use the matching local configuration path; its private key stays in the user's own file, not the list, app repository, or logs. The separate local helper instance ID must be 1–10 lowercase ASCII letters/numbers, because directory slugs are not necessarily valid namespace names. Changing the selected game/region/relay clears the previous config association.
 4. Optional: import authorized actual target RTT measurement data through **Local measurement evidence**. The preview performs no probe itself. See JSON structure below. Compare only the same exact game, IP/port, protocol and method against direct baseline in the same fresh round. Relay TCP handshakes never count as authorized target RTT. The displayed policy score includes median, jitter and packet-loss penalty, and is not a ping measurement. No comparable evidence means direct/default or no measured route; there are no simulated speeds or ping figures. Re-evaluation and use of a recommendation require explicit clicks.
-5. **Pin planned session** freezes game, region, selected relay/manual profile and local config path until **End pinned session**. This is a local preview state, not confirmation of a connected tunnel. It never automatically changes routes mid-match or after receiving other measurements. Actual Linux Apply and all Windows tunnel operations remain disabled.
+5. **Pin planned session** freezes game, region, selected relay/manual profile and local config path until **End pinned session**. This is a local preview state, not confirmation of a connected tunnel. It never automatically changes routes mid-match or after receiving other measurements. Actual game-route Apply and all Windows tunnel operations remain disabled.
 
 ### Local measurement JSON structure (no data bundled)
 
@@ -58,3 +78,9 @@ Supply version 1, target, baseline and candidates. Target fields: game (same sel
 - [RouteRune relay deployment documentation](https://github.com/sidalikharef/routerune/tree/integration/routerune-preview/docs/relay-deployment): later self-host on infrastructure you control. No RouteRune account needed. Private directory approval and authorized common-target evidence still apply.
 
 Do not paste private keys, credentials, local relay files or private addresses into issue trackers or public repositories. No provider connection is pre-approved.
+
+## League of Legends / CS2 ping comparison
+
+The **Game ping comparison** panel compares manually recorded in-game latency (direct → tunnel → direct) with equal sample counts, median and p95. It labels drifting baselines and connection problems, and only flags a sampled gain if the tunnel median is at least 5 ms lower than both direct rounds with no worse p95. No packets are sent to game servers and no automated game/client access occurs. The measured game preset includes League of Legends; the relay region filter remains distinct from Riot account region.
+
+Riot supports Windows/macOS only ([official requirements](https://support.riotgames.com/en-us/league-of-legends/performance/minimum-and-recommended-system-requirements-league-of-legends)), and [recommends avoiding VPNs](https://support.riotgames.com/en-us/league-of-legends/connectivity/basic-connections-troubleshooting-guide). Ctrl+F shows in-game ping ([Riot instructions](https://support.riotgames.com/en-us/league-of-legends/gameplay/smart-ping/)). The personal Linux tunnel test is not a LoL client or anti-cheat workaround. If a user independently chooses an authorized test with their own VPN on a supported computer, use non-ranked custom games, identical region/mode and similar conditions, and don't change routes during a match. If connectivity worsens, stop and keep direct. Real game instances can change; this is an observational comparison, not a guaranteed improvement, packet-loss measurement or proof of identical endpoints. Windows live tunnel control remains pending separate validation.

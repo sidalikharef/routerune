@@ -1,5 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+mod ping_ui;
 mod relay_ui;
+mod tunnel_ui;
 use eframe::egui::{self, Color32, RichText, ViewportCommand};
 use routerune_desktop_native::{Action, Plan};
 use std::{
@@ -51,6 +53,8 @@ struct App {
     tab: Tab,
     relay_id: String,
     relay_ui: relay_ui::RelayUi,
+    tunnel_ui: tunnel_ui::TunnelUi,
+    ping_ui: ping_ui::PingUi,
     config: String,
     helper: PathBuf,
     release_origin: Option<String>,
@@ -121,6 +125,8 @@ impl App {
             tab: Tab::Connect,
             relay_id: String::new(),
             relay_ui: relay_ui::RelayUi::default(),
+            tunnel_ui: tunnel_ui::TunnelUi::default(),
+            ping_ui: ping_ui::PingUi::default(),
             config: String::new(),
             helper: std::env::var_os("ROUTERUNE_HELPER")
                 .map(PathBuf::from)
@@ -164,16 +170,25 @@ impl App {
         });
     }
     fn connect(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        self.tunnel_ui.render(ui, ctx);
+        ui.collapsing("Game ping comparison (LoL / CS2)", |ui| {
+            self.ping_ui.render(ui)
+        });
+        ui.collapsing("Optional game route planning (dry run only)", |ui| {
+            self.preview_route(ui, ctx)
+        });
+    }
+    fn preview_route(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.group(|ui| {
             ui.label(
-                RichText::new("NO VERIFIED CONNECTION")
+                RichText::new("GAME ROUTE PREVIEW")
                     .color(MINT)
                     .strong()
                     .size(14.0),
             );
-            ui.label("Connection application is not implemented or verified yet.");
+            ui.label("Game-specific route application is not enabled.");
             ui.label(
-                RichText::new("No traffic is rerouted by this desktop preview.")
+                RichText::new("This planning section cannot change routes.")
                     .small()
                     .color(MUTED),
             );
@@ -210,7 +225,6 @@ impl App {
                 self.run_preview(ctx, Action::Disconnect)
             }
         });
-        ui.add_enabled(false, egui::Button::new("Connect (not enabled)"));
         if !self.notice.is_empty() {
             ui.label(RichText::new(&self.notice).small().color(MUTED));
         }
@@ -333,10 +347,17 @@ impl eframe::App for App {
                 }
             }
         }
+        self.tunnel_ui.tick(ctx);
+        if ctx.input(|i| i.viewport().close_requested()) && self.tunnel_ui.blocks_quit() {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+            self.tab = Tab::Connect;
+            self.tunnel_ui.quit_notice();
+        }
         egui::CentralPanel::default().show(ctx,|ui|{
     ui.horizontal(|ui|{
       if let Some(logo)=&self.logo{ui.add(egui::Image::new((logo.id(),egui::vec2(44.0,44.0))));}
-      ui.vertical(|ui|{ui.label(RichText::new("RouteRune").size(23.0).color(MINT).strong());ui.label(RichText::new("Lightweight routing • preview").small().color(MUTED));});
+      ui.vertical(|ui|{ui.label(RichText::new("RouteRune").size(23.0).color(MINT).strong());ui.label(RichText::new("Lightweight routing • development").small().color(MUTED));});
     });
     ui.separator();ui.horizontal(|ui|{
       ui.selectable_value(&mut self.tab,Tab::Connect,"Connect");
@@ -367,12 +388,7 @@ fn make_tray(
     let rgba = logo_rgba().ok_or("Logo could not be rendered")?;
     let icon = Icon::from_rgba(rgba, 128, 128)?;
     let menu = Menu::new();
-    let status = MenuItem::with_id(
-        "status",
-        "No verified connection • preview only",
-        false,
-        None,
-    );
+    let status = MenuItem::with_id("status", "Open window for live status", false, None);
     let open = MenuItem::with_id("open", "Open RouteRune", true, None);
     let connect = MenuItem::with_id("connect", "Connect (not enabled)", false, None);
     let disconnect = MenuItem::with_id("disconnect", "Disconnect (not enabled)", false, None);
@@ -396,7 +412,7 @@ fn make_tray(
         }
     }));
     Ok(TrayIconBuilder::new()
-        .with_tooltip("RouteRune • No verified connection")
+        .with_tooltip("RouteRune • Open for live status")
         .with_icon(icon)
         .with_menu(Box::new(menu))
         .build()?)

@@ -1,0 +1,40 @@
+name: Isolated Linux tunnel acceptance
+on:
+  pull_request:
+    paths:
+      - 'apps/desktop-native/**'
+      - 'infra/test/networkmanager-isolated.sh'
+      - '.github/workflows/linux-tunnel-acceptance.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  isolated-wireguard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install stable Rust
+        run: rustup toolchain install stable --profile minimal
+      - name: Compile real acceptance test
+        working-directory: apps/desktop-native
+        run: |
+          cargo +stable test --locked --no-default-features --test linux_networkmanager_smoke --no-run --message-format=json > /tmp/rr-build.json
+          mkdir -p /tmp/rr-acceptance
+          jq -r 'select(.reason=="compiler-artifact" and .target.name=="linux_networkmanager_smoke" and .executable!=null) | .executable' /tmp/rr-build.json | tail -1 | xargs -I{} cp '{}' /tmp/rr-acceptance/runner
+          test -x /tmp/rr-acceptance/runner
+      - name: Build disposable fixture image
+        run: |
+          docker build -t rr-network-test - <<'DOCKER'
+          FROM ubuntu:24.04
+          RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends network-manager dbus wireguard-tools iproute2 iputils-ping && rm -rf /var/lib/apt/lists/*
+          DOCKER
+      - name: Verify activation, private traffic, handshake and cleanup
+        run: |
+          # Isolated network, throwaway container, no host network namespace,
+          # test binary + script read-only. No real relay or Internet traffic.
+          docker run --rm --network none --cap-add NET_ADMIN --cap-add SYS_ADMIN --security-opt apparmor=unconfined \
+            -e ROUTERUNE_ISOLATED_TEST=1 \
+            -v /tmp/rr-acceptance:/acceptance:ro \
+            -v "$PWD/infra/test/networkmanager-isolated.sh:/fixture.sh:ro" \
+            rr-network-test /bin/bash /fixture.sh

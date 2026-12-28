@@ -15,8 +15,14 @@ enum Choice {
     Manual,
     Relay(String),
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GamePreset {
+    Cs2,
+    League,
+    Custom,
+}
 pub struct RelayUi {
-    custom: bool,
+    game_preset: GamePreset,
     custom_game: String,
     region: Option<Region>,
     choice: Choice,
@@ -34,7 +40,7 @@ pub struct RelayUi {
 impl Default for RelayUi {
     fn default() -> Self {
         Self {
-            custom: false,
+            game_preset: GamePreset::Cs2,
             custom_game: String::new(),
             region: None,
             choice: Choice::Direct,
@@ -53,10 +59,10 @@ impl Default for RelayUi {
 }
 impl RelayUi {
     fn game(&self) -> String {
-        if self.custom {
-            self.custom_game.clone()
-        } else {
-            "cs2".into()
+        match self.game_preset {
+            GamePreset::Cs2 => "cs2".into(),
+            GamePreset::League => "league-of-legends".into(),
+            GamePreset::Custom => self.custom_game.clone(),
         }
     }
     fn clear_choice(&mut self, helper_id: &mut String, config: &mut String) {
@@ -108,8 +114,8 @@ impl RelayUi {
         ui.add_enabled_ui(!locked,|ui|{
     let old_game=self.game();
     ui.horizontal(|ui|{
-      egui::ComboBox::from_id_salt("game-selection").selected_text(if self.custom{"Custom game"}else{"CS2"}).show_ui(ui,|ui|{
-       ui.selectable_value(&mut self.custom,false,"CS2");ui.selectable_value(&mut self.custom,true,"Custom game");
+      egui::ComboBox::from_id_salt("game-selection").selected_text(match self.game_preset {GamePreset::Cs2=>"CS2",GamePreset::League=>"League of Legends",GamePreset::Custom=>"Custom game"}).show_ui(ui,|ui|{
+       ui.selectable_value(&mut self.game_preset,GamePreset::Cs2,"CS2");ui.selectable_value(&mut self.game_preset,GamePreset::League,"League of Legends");ui.selectable_value(&mut self.game_preset,GamePreset::Custom,"Custom game");
       });
       let old_region=self.region;
       egui::ComboBox::from_id_salt("region-selection").selected_text(self.region.map(local::region_name).unwrap_or("Any region")).show_ui(ui,|ui|{
@@ -118,7 +124,7 @@ impl RelayUi {
       });
       if old_region!=self.region{self.clear_choice(helper_id,config);self.recompute();changed=true;}
     });
-    if self.custom{ui.add(egui::TextEdit::singleline(&mut self.custom_game).hint_text("Custom game ID (lowercase)"));}
+    if self.game_preset==GamePreset::Custom{ui.add(egui::TextEdit::singleline(&mut self.custom_game).hint_text("Custom game ID (lowercase)"));}
     let game=self.game();
     if old_game!=game {self.clear_choice(helper_id,config);self.round=None;self.decision=None;self.measurements_consent=false;for row in &mut self.rows{row.approved=false;}changed=true;}
     if !local::game_id_valid(&game){ui.label(RichText::new("Use a lowercase game ID.").small().color(MUTED));}

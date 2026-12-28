@@ -1,3 +1,5 @@
+pub mod nm_tunnel;
+pub mod ping_compare;
 pub mod relay_workspace;
 use serde::Deserialize;
 use std::{
