@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
-use routerune::connection::{disconnect_plan, read_config, Identity, Plan};
+use routerune::connection::{apply_connect, apply_disconnect, disconnect_plan, read_config, Identity, Plan};
 use routerune::{probe_loopback, probe_relay, Metrics, Relay, MAX_RELAYS};
 use std::{collections::HashSet, net::SocketAddr, process::ExitCode, time::Duration};
 
 const HELP: &str = "RouteRune 0.1.0 — local route measurement (does not alter system routing)
 Usage:
-  routerune connect --id ID --config FILE [--dry-run] [--json]
-  routerune disconnect --id ID [--dry-run] [--json]
+  routerune connect --id ID --config FILE [--dry-run|--apply] [--json]
+  routerune disconnect --id ID [--dry-run|--apply] [--json]
   routerune measure --baseline 127.0.0.1:PORT [--relay NAME@WG_INTERFACE@PRIVATE_IP:PORT]...
                     [--count 2..8] [--timeout-ms 50..1500]
 Baseline is a loopback control, not a gameplay RTT baseline.
 Relays must be user-controlled private WireGuard peers with a listening TCP service.
-Connect/disconnect are dry-run only; --apply fails closed.
+Connect/disconnect default to dry-run. --apply requires the experimental Linux helper build, root and explicit opt-in.
 No relay is selected or connected automatically. No game traffic is redirected.";
 
 fn report(name: &str, metrics: &Metrics) {
@@ -38,7 +38,7 @@ fn connection_command(
     mut args: impl Iterator<Item = String>,
 ) -> Result<bool, String> {
     let (mut id, mut config) = (None, None);
-    let (mut dry_seen, mut json) = (false, false);
+    let (mut dry_seen, mut json, mut apply) = (false, false, false);
     while let Some(flag) = args.next() {
         match flag.as_str() {
             "--id" if id.is_none() => {
@@ -49,17 +49,22 @@ fn connection_command(
             }
             "--dry-run" if !dry_seen => dry_seen = true,
             "--json" if !json => json = true,
-            "--apply" => {
-                return Err("privileged connection helper unavailable; no changes made".into())
-            }
+            "--apply" if !apply => apply = true,
             _ => return Err("unknown or duplicate connection option".into()),
         }
     }
+    if dry_seen && apply { return Err("choose either --dry-run or --apply".into()); }
     let id = id.ok_or("connection id required")?;
     if action == "connect" {
         let path = config.ok_or("operator configuration required")?;
-        let config = read_config(std::path::Path::new(&path))?;
-        print!("{}", Plan::connect(id, config).render(json));
+        if apply {
+            print!("{}", apply_connect(&id, std::path::Path::new(&path), json)?);
+        } else {
+            let config = read_config(std::path::Path::new(&path))?;
+            print!("{}", Plan::connect(id, config).render(json));
+        }
+    } else if apply {
+        print!("{}", apply_disconnect(&id, json)?);
     } else {
         print!("{}", disconnect_plan(&id, json));
     }

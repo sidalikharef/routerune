@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Side-effect-free connection planner. No privileged runner is shipped.
+//! Side-effect-free planner with an opt-in experimental Linux helper.
 use std::{
     collections::HashSet,
     fs::{self, File},
@@ -274,7 +274,7 @@ fn render(action: &str, id: &Identity, steps: &[String], json: bool) -> String {
             .join(",");
         format!("{{\"version\":1,\"action\":\"{action}\",\"status\":\"planned\",\"connected\":false,\"namespace\":\"{}\",\"interface\":\"{}\",\"steps\":[{steps}],\"changes_applied\":false}}\n", id.namespace(), id.interface())
     } else {
-        format!("DRY RUN ONLY: {action}; no changes made\nnamespace={} interface={}\nsteps={}\nNot connected; live helper unavailable.\n", id.namespace(), id.interface(), steps.join(", "))
+        format!("DRY RUN ONLY: {action}; no changes made\nnamespace={} interface={}\nsteps={}\nNot connected; plan only.\n", id.namespace(), id.interface(), steps.join(", "))
     }
 }
 
@@ -399,5 +399,42 @@ mod tests {
         assert!(simulate_lifecycle(&plan, &mut mock, || false).is_ok());
         assert_eq!(mock.calls.last(), Some(&Step::MarkReady));
         assert!(mock.rollback.is_empty());
+    }
+}
+
+#[cfg(all(feature = "experimental-namespace-helper", target_os = "linux", target_arch = "x86_64"))]
+mod linux_helper;
+
+pub fn apply_connect(id: &Identity, path: &Path, json: bool) -> Result<String, &'static str> {
+    #[cfg(all(feature = "experimental-namespace-helper", target_os = "linux", target_arch = "x86_64"))]
+    {
+        linux_helper::apply_connect(id, path)?;
+        Ok(render_applied("connect", id, json))
+    }
+    #[cfg(not(all(feature = "experimental-namespace-helper", target_os = "linux", target_arch = "x86_64")))]
+    {
+        let _ = (id, path, json);
+        Err("privileged connection helper unavailable; no changes made")
+    }
+}
+pub fn apply_disconnect(id: &Identity, json: bool) -> Result<String, &'static str> {
+    #[cfg(all(feature = "experimental-namespace-helper", target_os = "linux", target_arch = "x86_64"))]
+    {
+        linux_helper::apply_disconnect(id)?;
+        Ok(render_applied("disconnect", id, json))
+    }
+    #[cfg(not(all(feature = "experimental-namespace-helper", target_os = "linux", target_arch = "x86_64")))]
+    {
+        let _ = (id, json);
+        Err("privileged connection helper unavailable; no changes made")
+    }
+}
+#[cfg(all(feature = "experimental-namespace-helper", target_os = "linux", target_arch = "x86_64"))]
+fn render_applied(action: &str, id: &Identity, json: bool) -> String {
+    let status = if action == "connect" { "namespace_ready" } else { "namespace_removed" };
+    if json {
+        format!("{{\"version\":1,\"action\":\"{action}\",\"status\":\"{status}\",\"connected\":false,\"namespace\":\"{}\",\"interface\":\"{}\",\"steps\":[],\"changes_applied\":true}}\n",id.namespace(),id.interface())
+    } else {
+        format!("{status}: namespace={} interface={}; no game traffic or handshake verified\n",id.namespace(),id.interface())
     }
 }

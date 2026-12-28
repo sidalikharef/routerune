@@ -1,24 +1,37 @@
-# Linux connection planner (dry-run only)
+# Linux connection planner and experimental helper
 
-The `connect` and `disconnect` CLI commands validate an operator-selected WireGuard config and provide a typed plan. No root, namespace, device, firewall, route, DNS, game or process operation is executed. This is not a VPN connection. A working privileged runner remains deliberately unavailable pending isolation and interruption/rollback validation.
+Dry-run is the default. It validates an operator-selected WireGuard config and provides a typed plan without creating routes, devices, namespaces or files, or sending network requests.
 
 ```sh
 routerune connect --id mygame --config ./operator.conf --dry-run --json
 routerune disconnect --id mygame --dry-run --json
 ```
 
-The dry-run is default; `--apply` exits 1 and does nothing. No key, endpoint or config path is emitted. A config must have one Interface and one Peer, numeric endpoint, explicit addresses/routes and valid key-shaped fields. Hooks, DNS, Table, SaveConfig, unknown/duplicate fields, multiple peers and nonnumeric endpoints are rejected. This is structural validation, not cryptographic peer verification. The file is read locally; no configuration is copied or sent.
+Default build: `--apply` fails closed. Config requires one Interface/Peer, numeric endpoint, explicit addresses/routes and key-shaped fields. Hooks, DNS, Table, SaveConfig, unknown/duplicate fields and multiple peers are rejected. Structural validation does not verify ownership of the peer's key or its reachability.
+
+## Experimental helper (development, isolated VM only)
+
+Build explicitly with `cargo build --locked --features experimental-namespace-helper` on x86-64 Linux. The separate `--apply` CLI option is root-only, and must not be called automatically by the UI. **Do not run on a normal workstation or production host until the isolated validation matrix below has passed.** No real network or privilege operations have been tested in this PR.
+
+The helper creates a WireGuard interface in the original namespace (so its UDP socket stays there), sets a random ownership alias and moves it into a generated isolated namespace. It uses fixed executable paths and argument vectors, never a shell or wg-quick hooks. It configures private addresses/routes and loopback only inside that namespace, using a local operator config snapshot. It does not install host default routes, firewall rules, DNS, privileged game processes, auto-elevation, or arbitrary command execution. No game is launched. WireGuard key data is transferred through a bounded stdin pipe, not argv, environment, journal or logs. The operator config must be a private regular file owned by root or the invoking sudo user; it is opened once using O_NOFOLLOW/O_NONBLOCK and validated before mutation. Keys exist in transient process memory; memory erasure is not claimed.
+
+Root-owned `/run/routerune` (0700) keeps private 0600 per-identity lock files and an atomic, fsynced state journal. Kernel flock prevents concurrent helpers and releases on crash. Namespace identity is checked using device/inode and link ownership via an unpredictable alias. Existing names and `/etc/netns` config collisions are rejected. Cleanup refuses foreign namespace links/active processes/unverified namespace or host link identity; it never kills arbitrary processes. Connection errors and caught SIGINT/SIGTERM request rollback. On SIGKILL, kernel/tool crash, or a crash between resource creation and ownership recording, a journal may remain, and conservative recovery may require manual root inspection. Never infer ownership from a name alone. Other root administrators concurrently modifying resources are outside this helper's trust boundary. No process launch capability is provided.
 
 ## Native GUI contract
 
-On success, JSON stdout contains exactly a version-1 object with action `connect`/ `disconnect`, status `planned`, connected=false, changes_applied=false, namespace, interface, and ordered steps array. Example:
-```json
-{"version":1,"action":"disconnect","status":"planned","connected":false,"namespace":"rr-mygame","interface":"rrwgmygame","steps":["AssertOwnedIdentity","StopOwnedProcesses","DeleteOwnedLink","DeleteOwnedNamespace","ReleaseOwnership"],"changes_applied":false}
-```
-Exit 0 = valid plan only, exit 1 = invalid options/config or live execution unavailable; stderr explanatory static error. Never use exit 0 or MarkReady in a dry-run plan as evidence of connection. GUI must show Planned/Unavailable and disable actual Connect until a privileged helper exists and reports verified Connected.
+JSON version 1: action connect/disconnect, namespace/interface, status, connected, changes_applied, steps. Dry run status=planned, connected=false, changes_applied=false, ordered steps describe intentions only. Exit 0 is a valid plan, not a connection. The feature-gated helper, when voluntarily run as root with explicit --apply, can report namespace_ready or namespace_removed and changes_applied=true, but connected remains false. This records namespace provisioning/cleanup only, not a proven handshake, game egress, or performance. Failure exits 1 with static sanitized stderr; retained journal means manual inspection may be needed. UI must not elevate itself, execute privileged commands or claim Connected based on plan/namespace_ready. A future separately reviewed helper/IPC and unprivileged app launcher will be required for one-click operation.
 
-## Future privileged helper (not implemented)
+## Mandatory isolated VM acceptance
 
-Use narrow authenticated local IPC and typed intents; no shell, arbitrary hooks, config string interpolation, path arguments with keys, or elevated app. Open config securely using O_NOFOLLOW/metadata checks, enforce owner/mode, sanitize and pass allowed scalar WG fields through an inherited anonymous descriptor (no argv/env keys). Do not execute wg-quick provided hooks. Reserve generated names atomically with a root-owned marker recording boot ID, inode/namespace identity, random object tokens and durable per-step journal; confirm no foreign interface/namespace exists. In Linux, create a WireGuard interface in the existing namespace for its UDP socket, then move it into the newly isolated namespace; install only that namespace's routes, no host defaults/firewall/DNS. Verify all relevant IPv4/IPv6 routes, egress, handshake and actual packet behavior before reporting ready. No game launch or injection in this planner.
+Before enabling the helper in any distributed build:
+- Test authorized WireGuard peer and synthetic network service; verify actual handshake, expected egress, return traffic and IPv4/IPv6 route behavior; no external probes without authorization.
+- Compare host route tables, rules, firewall, DNS and unrelated interfaces before/after; verify no changes other than transient managed WireGuard interface.
+- Verify rollback from failure at every step, interruption, SIGKILL/stale state recovery, name collision, wrong inode/alias, foreign links/processes, and idempotent teardown. Validate config file permissions, symlink/FIFO denial and non-logged secrets.
+- Confirm no game/admin escalation, sandbox boundary and safe non-root app launch; independently review key handling, command timeouts, state ownership, and rollback.
+- Test native UI against the versioned contract; only report Connected after independently validated handshake and app egress.
 
-Teardown must verify recorded ownership and identities, stop only helper-owned processes, and remove only helper-owned objects. Journal before operations, reconcile partial operations on interruption or crash, and surface rollback failures without deleting foreign resources. Mock lifecycle tests exercise failure and interruption ordering only, not real signals, permission boundaries or namespace behavior. Refuse live apply until a disposable VM validates rollback after every step, name collision, kill/restart, egress isolation and zero host route/firewall changes.
+Unit tests cover parse/filter/journal codecs and mock lifecycle; they do not prove actual networking or signal behavior.
+
+## Third-party personal VPN profiles
+
+An operator may supply their own authorized personal WireGuard configuration (for example, a provider-issued personal profile), subject to the provider's terms. RouteRune does not bundle credentials or relay endpoints, and personal VPN access is not public or redistributable relay infrastructure. Imported profiles that include unsupported fields such as DNS are rejected; review the exported profile deliberately rather than silently stripping fields. Namespace-local DNS remains unsupported until an isolated resolver design is validated.

@@ -53,7 +53,7 @@ Do not use this tool with someone else's systems without authorization. For game
 
 ## Connection planning (dry-run)
 
-`routerune connect --id mygame --config ./operator.conf --json` and `routerune disconnect --id mygame --json` produce validated, machine-readable plans only. No privileged helper is available, no tunnel is established, and `--apply` fails closed. See [connection planner and UI contract](docs/connection-planner.md).
+`routerune connect --id mygame --config ./operator.conf --json` and `routerune disconnect --id mygame --json` produce validated, machine-readable plans only. Default builds cannot establish a tunnel; `--apply` fails closed. An experimental, explicitly feature-gated x86-64 Linux root helper exists for isolated namespace provisioning, but remains unvalidated with real WireGuard and must not be treated as release-ready or a game connection. See [connection planner and UI contract](docs/connection-planner.md).
 
 ## Planned architecture
 
