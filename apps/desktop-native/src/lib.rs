@@ -80,13 +80,15 @@ pub fn preview(
         .spawn()
         .map_err(|_| "Local RouteRune helper could not be started.".to_string())?;
     let mut stdout = child.stdout.take().ok_or("Could not read helper output.")?;
-    let reader = thread::spawn(move || {
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    thread::spawn(move || {
         let mut bytes = Vec::new();
-        stdout
+        let result = stdout
             .by_ref()
             .take(65537)
             .read_to_end(&mut bytes)
-            .map(|_| bytes)
+            .map(|_| bytes);
+        let _ = tx.send(result);
     });
     let status = match child.wait_timeout(Duration::from_secs(10)) {
         Ok(Some(status)) => status,
@@ -99,14 +101,18 @@ pub fn preview(
     if !status.success() {
         return Err("Helper rejected the dry-run request.".into());
     }
-    let bytes = reader
-        .join()
-        .map_err(|_| "Could not read plan.")?
+    let bytes = rx
+        .recv_timeout(Duration::from_secs(2))
+        .map_err(|_| "Helper output stream did not finish.")?
         .map_err(|_| "Could not read plan.")?;
     if bytes.len() > 65536 {
         return Err("Plan exceeded the safe output limit.".into());
     }
-    parse_plan(&bytes, action)
+    let plan = parse_plan(&bytes, action)?;
+    if plan.namespace != format!("rr-{id}") || plan.interface != format!("rrwg{id}") {
+        return Err("Helper plan does not match the selected relay identity.".into());
+    }
+    Ok(plan)
 }
 pub fn subscription_url(raw: &str) -> Result<String, String> {
     let url = url::Url::parse(raw).map_err(|_| "Release service is not configured.")?;
@@ -174,6 +180,35 @@ mod tests {
         let changed =
             String::from_utf8_lossy(json).replace("\"connected\":false", "\"connected\":true");
         assert!(parse_plan(changed.as_bytes(), Action::Connect).is_err());
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn helper_preview_uses_only_dry_run_and_checks_relay_identity() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!(
+            "routerune-preview-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let cfg = dir.join("fixture.conf");
+        std::fs::write(&cfg, "synthetic config only").unwrap();
+        let helper = dir.join("fake-helper");
+        let script = r#"#!/bin/sh
+[ "$1" = connect ] && [ "$2" = --id ] && [ "$3" = r1 ] && [ "$4" = --dry-run ] && [ "$5" = --json ] && [ "$6" = --config ] && [ "$#" = 7 ] || exit 1
+printf '%s\n' '{"version":1,"action":"connect","status":"planned","connected":false,"changes_applied":false,"namespace":"rr-r1","interface":"rrwgr1","steps":[]}'
+"#;
+        std::fs::write(&helper, script).unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(preview(&helper, Action::Connect, "r1", Some(&cfg)).is_ok());
+        std::fs::write(&helper, script.replace("rr-r1", "rr-other")).unwrap();
+        assert!(preview(&helper, Action::Connect, "r1", Some(&cfg))
+            .unwrap_err()
+            .contains("identity"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]
     fn subscription_requires_consent_and_https() {

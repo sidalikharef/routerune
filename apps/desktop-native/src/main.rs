@@ -17,6 +17,7 @@ enum Tab {
     Updates,
     Contact,
 }
+#[cfg_attr(not(feature = "tray"), allow(dead_code))]
 enum Event {
     Plan(Result<Plan, String>),
     Release(Result<(), String>),
@@ -61,6 +62,7 @@ struct App {
     tx: Sender<Event>,
     rx: Receiver<Event>,
     tray_ready: bool,
+    tray_verified: bool,
     logo: Option<egui::TextureHandle>,
     #[cfg(all(feature = "tray", target_os = "windows"))]
     _tray: Option<tray_icon::TrayIcon>,
@@ -131,6 +133,7 @@ impl App {
             tx,
             rx,
             tray_ready,
+            tray_verified: false,
             logo,
             #[cfg(all(feature = "tray", target_os = "windows"))]
             _tray: tray,
@@ -156,7 +159,7 @@ impl App {
     fn connect(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.group(|ui| {
             ui.label(
-                RichText::new("NOT CONNECTED")
+                RichText::new("NO VERIFIED CONNECTION")
                     .color(MINT)
                     .strong()
                     .size(14.0),
@@ -172,7 +175,7 @@ impl App {
             ui.label(RichText::new("Windows tunnel integration is not implemented. Connection controls are unavailable.").color(MUTED));
             return;
         }
-        ui.label("Operator relay ID");
+        ui.label("Relay profile ID (operator-provided)");
         ui.text_edit_singleline(&mut self.relay_id);
         ui.label("Operator WireGuard configuration file");
         ui.add(egui::TextEdit::singleline(&mut self.config).hint_text("/path/to/profile.conf"));
@@ -219,7 +222,16 @@ impl App {
             .release_origin
             .as_deref()
             .is_some_and(|origin| routerune_desktop_native::subscription_url(origin).is_ok());
-        if !configured {
+        if configured {
+            ui.label(
+                RichText::new(format!(
+                    "Release service: {}",
+                    self.release_origin.as_deref().unwrap_or("")
+                ))
+                .small()
+                .color(MUTED),
+            );
+        } else {
             ui.label(
                 RichText::new("Release service is not configured. No request will be sent.")
                     .small()
@@ -300,7 +312,12 @@ impl eframe::App for App {
                     ctx.send_viewport_cmd(ViewportCommand::Focus);
                 }
                 Event::Quit => ctx.send_viewport_cmd(ViewportCommand::Close),
-                Event::TrayReady(ok) => self.tray_ready = ok,
+                Event::TrayReady(ok) => {
+                    self.tray_ready = ok;
+                    if !ok {
+                        self.tray_verified = false;
+                    }
+                }
             }
         }
         egui::CentralPanel::default().show(ctx,|ui|{
@@ -313,11 +330,13 @@ impl eframe::App for App {
       ui.selectable_value(&mut self.tab,Tab::Updates,"Subscribe");
       ui.selectable_value(&mut self.tab,Tab::Contact,"Contact us");
     });ui.separator();
-    let height=(ui.available_height()-36.0).max(100.0);
+    let footer=if self.tray_ready {65.0} else {36.0};
+    let height=(ui.available_height()-footer).max(100.0);
     egui::ScrollArea::vertical().max_height(height).show(ui,|ui|{match self.tab{Tab::Connect=>self.connect(ui,ctx),Tab::Updates=>self.updates(ui,ctx),Tab::Contact=>Self::contact(ui)}});
     ui.separator();
+    if self.tray_ready {ui.checkbox(&mut self.tray_verified,"The tray icon is visible");}
     ui.horizontal(|ui|{
-      if ui.add_enabled(self.tray_ready,egui::Button::new("Hide to tray")).on_hover_text("Only use when the tray is visible. GNOME may require an indicator extension.").clicked(){ctx.send_viewport_cmd(ViewportCommand::Visible(false));}
+      if ui.add_enabled(self.tray_ready && self.tray_verified,egui::Button::new("Hide to tray")).on_hover_text("Only use when the tray is visible. GNOME may require an indicator extension.").clicked(){ctx.send_viewport_cmd(ViewportCommand::Visible(false));}
       if ui.button("Quit").clicked(){ctx.send_viewport_cmd(ViewportCommand::Close);}
     });
   });
@@ -335,7 +354,12 @@ fn make_tray(
     let rgba = logo_rgba().ok_or("Logo could not be rendered")?;
     let icon = Icon::from_rgba(rgba, 128, 128)?;
     let menu = Menu::new();
-    let status = MenuItem::with_id("status", "Not connected • preview only", false, None);
+    let status = MenuItem::with_id(
+        "status",
+        "No verified connection • preview only",
+        false,
+        None,
+    );
     let open = MenuItem::with_id("open", "Open RouteRune", true, None);
     let connect = MenuItem::with_id("connect", "Connect (not enabled)", false, None);
     let disconnect = MenuItem::with_id("disconnect", "Disconnect (not enabled)", false, None);
@@ -359,17 +383,25 @@ fn make_tray(
         }
     }));
     Ok(TrayIconBuilder::new()
-        .with_tooltip("RouteRune • Not connected")
+        .with_tooltip("RouteRune • No verified connection")
         .with_icon(icon)
         .with_menu(Box::new(menu))
         .build()?)
 }
 fn main() -> eframe::Result<()> {
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size([360.0, 440.0])
+        .with_min_inner_size([340.0, 400.0])
+        .with_max_inner_size([500.0, 620.0]);
+    if let Some(rgba) = logo_rgba() {
+        viewport = viewport.with_icon(egui::IconData {
+            rgba,
+            width: 128,
+            height: 128,
+        });
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([360.0, 440.0])
-            .with_min_inner_size([340.0, 400.0])
-            .with_max_inner_size([500.0, 620.0]),
+        viewport,
         ..Default::default()
     };
     eframe::run_native(
