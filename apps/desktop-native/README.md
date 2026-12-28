@@ -16,7 +16,7 @@ Use Rust stable and Cargo. From this directory:
     cargo check --no-default-features --features gui
     cargo build --release
 
-The core-only tests exercise relay ID validation, dry-run contract rejection, and consent/HTTPS guards. Default builds include the UI and native tray. To build without tray, use `cargo build --release --no-default-features --features gui`. Dependencies are declared with exact pins for native UI/tray libraries; the lockfile must be generated and committed after the first successful Cargo resolution.
+The core-only tests exercise relay ID validation, dry-run contract rejection, and consent/HTTPS guards. Default builds include the UI and native tray. To build without tray, use `cargo build --release --no-default-features --features gui`. Dependencies are pinned and Cargo.lock is committed. Use --locked for repeatable builds.
 
 Fedora/Linux: install a C compiler, pkg-config, OpenGL/X11/Wayland development dependencies as required by eframe, GTK 3 development headers and compatible AppIndicator/Ayatana AppIndicator libraries for tray-icon. GNOME may need an AppIndicator/KStatusNotifierItem extension. The GTK event loop lives in its own thread on Linux; Windows uses the existing native event loop. Only hide the window to tray after verifying its icon is visible; window-manager Close and Quit exit normally, and tray failure does not automatically hide the window. Actual GNOME/Wayland tray availability and hidden-window restore require desktop hardware/session verification.
 
@@ -24,4 +24,4 @@ Windows: use the stable MSVC Rust toolchain and Visual Studio C++ build tools, t
 
 ## Verification status
 
-Draft source only. The disposable cloud executor disconnected during toolchain recovery before compilation; no GUI/Windows build, tray behavior or physical rendering was verified. The app does not change the network or make requests without explicit user action. Build and visual acceptance are required before release.
+Draft preview. Rust stable 1.101.0 recovered locally: Cargo.lock generated, cargo fmt --all --check passed, core tests passed 3/3, and Linux cargo check --locked --no-default-features --features gui passed. Default tray cargo check was blocked by missing glib-2.0.pc (GTK3 system development headers), not by a verified Rust source failure. A dedicated Linux/Windows GitHub Actions matrix is included; Windows/runtime tray/physical rendering remain unverified. The app does not change the network or make requests without explicit user action. Build and visual acceptance are required before release.
