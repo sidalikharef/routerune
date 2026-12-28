@@ -295,22 +295,22 @@ impl App {
         ui.label(RichText::new("Contact RouteRune").strong().size(17.0));
         ui.label("Open-source software • Apache-2.0");
         ui.label(RichText::new("About the maintainer").strong());
-        ui.label("Sid-Ali Kharef — Creator, Project Lead & Core Maintainer");
+        ui.label("Sid-Ali Kharef — Founder, Project Lead & Core Maintainer");
         ui.hyperlink_to("Portfolio", "https://sidalikharef.cc");
         ui.hyperlink_to("GitHub profile", "https://github.com/sidalikharef");
+        ui.hyperlink_to(
+            "LinkedIn",
+            "https://www.linkedin.com/in/sid-ali-kharef-b5195419b/",
+        );
+        ui.hyperlink_to("Email maintainer", "mailto:sidalikharef@gmail.com");
         ui.separator();
         ui.label(RichText::new("Community").strong());
-        // Owner-verified invite only. Leave disabled until the community is ready.
-        const DISCORD_INVITE: Option<&str> = None;
-        if let Some(invite) = DISCORD_INVITE {
-            ui.hyperlink_to("RouteRune Discord", invite);
-        } else {
-            ui.label(
-                RichText::new("Discord invitation pending")
-                    .small()
-                    .color(MUTED),
-            );
-        }
+        ui.hyperlink_to("RouteRune Discord", "https://discord.gg/av6QbXYv9");
+        ui.label(
+            RichText::new("Invite expired? Request a refreshed link on GitHub.")
+                .small()
+                .color(MUTED),
+        );
         ui.hyperlink_to(
             "Project and community",
             "https://github.com/sidalikharef/routerune",
