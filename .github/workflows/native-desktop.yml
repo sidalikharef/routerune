@@ -45,6 +45,8 @@ jobs:
         run: cargo +stable fmt --all --check
       - name: Core tests (no network activity)
         run: cargo +stable test --locked --no-default-features
+      - name: Headless compact Connect UI tests
+        run: cargo +stable test --locked --no-default-features --features gui --bin routerune-desktop
       - name: Native UI and tray check
         run: cargo +stable check --locked
       - name: Build release preview (not a connected tunnel)
