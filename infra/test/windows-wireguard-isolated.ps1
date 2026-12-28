@@ -44,24 +44,50 @@ PersistentKeepalive = 1
   (Get-Service -Name $svc).WaitForStatus('Stopped',[TimeSpan]::FromSeconds(30))
   Write-Host 'Dedicated service is stopped'
 }
+function Get-WgPublicKey($key) {
+  $psi = New-Object System.Diagnostics.ProcessStartInfo
+  $psi.FileName = $wg
+  $psi.Arguments = 'pubkey'
+  $psi.UseShellExecute = $false
+  $psi.RedirectStandardInput = $true
+  $psi.RedirectStandardOutput = $true
+  $psi.CreateNoWindow = $true
+  $p = [System.Diagnostics.Process]::Start($psi)
+  # PowerShell native pipelines append CRLF; wg requires a single LF.
+  $p.StandardInput.Write($key + "`n")
+  $p.StandardInput.Close()
+  $value = $p.StandardOutput.ReadToEnd().Trim()
+  if (-not $p.WaitForExit(5000) -or $p.ExitCode -ne 0) { throw 'Fixture public-key derivation failed' }
+  return $value
+}
 try {
   Write-Host 'Generating ephemeral fixture keys'
   $a=(& $wg genkey).Trim(); $b=(& $wg genkey).Trim()
-  $ap=($a | & $wg pubkey).Trim(); $bp=($b | & $wg pubkey).Trim()
+  $ap=Get-WgPublicKey $a; $bp=Get-WgPublicKey $b
   if ($a.Length -ne 44 -or $b.Length -ne 44 -or $ap.Length -ne 44 -or $bp.Length -ne 44) { throw 'Fixture key generation failed' }
   Prepare-Profile 'rr-win-ci' $a $bp '10.251.253.1' '10.251.253.2' '51875' '51876'
   Prepare-Profile 'rr-win-peer' $b $ap '10.251.253.2' '10.251.253.1' '51876' '51875'
   $a=$null;$b=$null
-  $runner = (Get-ChildItem -Path 'apps/desktop-native/target/debug/deps/windows_wireguard_smoke-*.exe' | Select-Object -First 1)
-  if (-not $runner) { throw 'Acceptance binary missing' }
+  if (-not $env:ROUTERUNE_WINDOWS_TEST_BINARY -or -not (Test-Path -LiteralPath $env:ROUTERUNE_WINDOWS_TEST_BINARY -PathType Leaf)) { throw 'Acceptance binary missing' }
+  $runner = Get-Item -LiteralPath $env:ROUTERUNE_WINDOWS_TEST_BINARY
   Write-Host 'Running actual Windows lifecycle and handshake acceptance'
   & $runner.FullName --ignored --nocapture
   if ($LASTEXITCODE -ne 0) { throw 'Windows tunnel acceptance failed' }
 }
 finally {
   foreach ($name in @('rr-win-ci','rr-win-peer')) {
-    & sc.exe stop ('WireGuardTunnel$'+$name) 2>$null | Out-Null
-    Invoke-WireGuardService '/uninstalltunnelservice' $name $true
+    if (Get-Service -Name ('WireGuardTunnel
+  }
+  Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+}
++$name) -ErrorAction SilentlyContinue) {
+      & sc.exe stop ('WireGuardTunnel
+  }
+  Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+}
++$name) 2>$null | Out-Null
+      Invoke-WireGuardService '/uninstalltunnelservice' $name $true
+    }
   }
   Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
 }

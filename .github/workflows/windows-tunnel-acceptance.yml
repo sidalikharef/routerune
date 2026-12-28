@@ -18,7 +18,14 @@ jobs:
         run: rustup toolchain install stable --profile minimal
       - name: Compile Windows acceptance test
         working-directory: apps/desktop-native
-        run: cargo +stable test --locked --no-default-features --test windows_wireguard_smoke --no-run
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $output = cargo +stable test --locked --no-default-features --test windows_wireguard_smoke --no-run --message-format=json
+          if ($LASTEXITCODE -ne 0) { throw 'Acceptance build failed' }
+          $artifact = $output | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'windows_wireguard_smoke' -and $_.executable } | Select-Object -Last 1
+          if (-not $artifact.executable -or -not (Test-Path -LiteralPath $artifact.executable)) { throw 'Acceptance binary was not found' }
+          "ROUTERUNE_WINDOWS_TEST_BINARY=$($artifact.executable)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Install signed official WireGuard in ephemeral VM
         shell: powershell
         run: |
