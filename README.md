@@ -51,6 +51,10 @@ The addresses/interface names are examples, not discoverable RouteRune relays. C
 
 Do not use this tool with someone else's systems without authorization. For game optimization, identical real game destinations, verified path/egress and repeat measurement are needed; comparing separate relay endpoints cannot establish improvement.
 
+## Connection planning (dry-run)
+
+`routerune connect --id mygame --config ./operator.conf --json` and `routerune disconnect --id mygame --json` produce validated, machine-readable plans only. Default builds cannot establish a tunnel; `--apply` fails closed. An experimental, explicitly feature-gated x86-64 Linux root helper exists for isolated namespace provisioning, but remains unvalidated with real WireGuard and must not be treated as release-ready or a game connection. See [connection planner and UI contract](docs/connection-planner.md).
+
 ## Planned architecture
 
 Rust core and safe Linux route planner first, followed by a Tauri desktop interface. The separate optional [Go release-mail service](backend/release-mail/) is implemented as a development preview; it is not deployed or required by the CLI. Per-game routing, explicit opt-in connection, stable egress, encrypted tunnel management, and optional redundant paths require substantial work and testing. See [architecture](docs/architecture.md), [roadmap](docs/roadmap.md), [security](SECURITY.md), [release process](docs/release.md).

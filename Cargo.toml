@@ -7,4 +7,8 @@ license = "Apache-2.0"
 description = "Privacy-first, local-first route measurement for user-owned WireGuard relays"
 publish = false
 
+[features]
+default = []
+experimental-namespace-helper = []
+
 [dependencies]

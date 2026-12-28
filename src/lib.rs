@@ -264,3 +264,6 @@ mod tests {
         assert!(m.median_ms.is_some());
     }
 }
+
+/// Read-only connection planning and mock lifecycle contracts.
+pub mod connection;
