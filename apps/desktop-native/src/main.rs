@@ -305,7 +305,11 @@ impl App {
         if let Some(invite) = DISCORD_INVITE {
             ui.hyperlink_to("RouteRune Discord", invite);
         } else {
-            ui.label(RichText::new("Discord invitation pending").small().color(MUTED));
+            ui.label(
+                RichText::new("Discord invitation pending")
+                    .small()
+                    .color(MUTED),
+            );
         }
         ui.hyperlink_to(
             "Project and community",
