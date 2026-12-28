@@ -1,4 +1,5 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+mod home_ui;
 mod ping_ui;
 mod relay_ui;
 mod tunnel_ui;
@@ -51,6 +52,8 @@ fn logo_rgba() -> Option<Vec<u8>> {
 }
 struct App {
     tab: Tab,
+    game: home_ui::Game,
+    internal_qa: bool,
     relay_id: String,
     relay_ui: relay_ui::RelayUi,
     tunnel_ui: tunnel_ui::TunnelUi,
@@ -88,7 +91,9 @@ impl App {
         ctx.set_visuals(visuals);
         ctx.style_mut(|style| {
             style.animation_time = 0.0;
-            style.spacing.item_spacing = egui::vec2(8.0, 8.0);
+            style.spacing.item_spacing = egui::vec2(8.0, 7.0);
+            style.visuals.widgets.inactive.bg_fill = Color32::from_rgb(24, 40, 58);
+            style.visuals.widgets.hovered.bg_fill = Color32::from_rgb(35, 70, 80);
         });
         let logo = logo_rgba().map(|rgba| {
             ctx.load_texture(
@@ -123,6 +128,8 @@ impl App {
         let tray_ready = false;
         Self {
             tab: Tab::Connect,
+            game: home_ui::Game::default(),
+            internal_qa: std::env::var("ROUTERUNE_INTERNAL_QA").as_deref() == Ok("1"),
             relay_id: String::new(),
             relay_ui: relay_ui::RelayUi::default(),
             tunnel_ui: tunnel_ui::TunnelUi::default(),
@@ -170,11 +177,23 @@ impl App {
         });
     }
     fn connect(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        if !self.internal_qa {
+            home_ui::render(ui, &mut self.game);
+            return;
+        }
+        ui.label(RichText::new("Internal relay testing").size(17.0).strong());
+        ui.label(
+            RichText::new("Developer QA • personal tunnel, not game optimization")
+                .small()
+                .color(MUTED),
+        );
+        // An active/uncertain connection must always offer Disconnect and
+        // remain visible even while other diagnostics are collapsed.
         self.tunnel_ui.render(ui, ctx);
         ui.collapsing("Game ping comparison (LoL / CS2)", |ui| {
             self.ping_ui.render(ui)
         });
-        ui.collapsing("Optional game route planning (dry run only)", |ui| {
+        ui.collapsing("Game route planning (dry run only)", |ui| {
             self.preview_route(ui, ctx)
         });
     }
@@ -357,7 +376,7 @@ impl eframe::App for App {
         egui::CentralPanel::default().show(ctx,|ui|{
     ui.horizontal(|ui|{
       if let Some(logo)=&self.logo{ui.add(egui::Image::new((logo.id(),egui::vec2(44.0,44.0))));}
-      ui.vertical(|ui|{ui.label(RichText::new("RouteRune").size(23.0).color(MINT).strong());ui.label(RichText::new("Lightweight routing • development").small().color(MUTED));});
+      ui.vertical(|ui|{ui.label(RichText::new("RouteRune").size(23.0).color(MINT).strong());ui.label(RichText::new(if self.internal_qa {"Internal test mode"} else {"Gaming network • preview"}).small().color(MUTED));});
     });
     ui.separator();ui.horizontal(|ui|{
       ui.selectable_value(&mut self.tab,Tab::Connect,"Connect");
@@ -368,7 +387,7 @@ impl eframe::App for App {
     let height=(ui.available_height()-footer).max(100.0);
     egui::ScrollArea::vertical().max_height(height).show(ui,|ui|{match self.tab{Tab::Connect=>self.connect(ui,ctx),Tab::Updates=>self.updates(ui,ctx),Tab::Contact=>Self::contact(ui)}});
     ui.separator();
-    if self.tray_ready {ui.checkbox(&mut self.tray_verified,"The tray icon is visible");}
+    if self.tray_ready {ui.checkbox(&mut self.tray_verified,"Tray icon visible");}
     ui.horizontal(|ui|{
       if ui.add_enabled(self.tray_ready && self.tray_verified,egui::Button::new("Hide to tray")).on_hover_text("Only use when the tray is visible. GNOME may require an indicator extension.").clicked(){ctx.send_viewport_cmd(ViewportCommand::Visible(false));}
       if ui.button("Quit").clicked(){ctx.send_viewport_cmd(ViewportCommand::Close);}
@@ -390,10 +409,8 @@ fn make_tray(
     let menu = Menu::new();
     let status = MenuItem::with_id("status", "Open window for live status", false, None);
     let open = MenuItem::with_id("open", "Open RouteRune", true, None);
-    let connect = MenuItem::with_id("connect", "Connect (not enabled)", false, None);
-    let disconnect = MenuItem::with_id("disconnect", "Disconnect (not enabled)", false, None);
     let quit = MenuItem::with_id("quit", "Quit", true, None);
-    menu.append_items(&[&status, &open, &connect, &disconnect, &quit])?;
+    menu.append_items(&[&status, &open, &quit])?;
     let open_id = open.id().clone();
     let quit_id = quit.id().clone();
     let evctx = ctx.clone();
@@ -419,7 +436,7 @@ fn make_tray(
 }
 fn main() -> eframe::Result<()> {
     let mut viewport = egui::ViewportBuilder::default()
-        .with_inner_size([360.0, 440.0])
+        .with_inner_size([360.0, 500.0])
         .with_min_inner_size([340.0, 400.0])
         .with_max_inner_size([500.0, 620.0]);
     if let Some(rgba) = logo_rgba() {

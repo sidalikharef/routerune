@@ -1,6 +1,27 @@
 # RouteRune native desktop (development)
 
-Compact cross-platform Rust UI using egui/eframe's native OpenGL glow renderer, no embedded browser, Tauri, Electron, or webview. Original logo copied from repository assets/logo.svg and rendered locally. Three tabs (Connect, Subscribe, Contact us), navy/mint color scheme, no UI animation, local status polling only during a managed connection, event-driven repaint. The window starts at 360×440 logical pixels, supports scaling and standard keyboard navigation. Native tray menu offers Open, a prompt to open the live status window, and Quit. On Windows double-click opens the window.
+Compact cross-platform Rust UI using egui/eframe's native OpenGL glow renderer, no embedded browser, Tauri, Electron, or webview. Original logo copied from repository assets/logo.svg and rendered locally. Three tabs (Connect, Subscribe, Contact us), navy/mint color scheme, no UI animation, local status polling only during a managed connection, event-driven repaint. The window starts at 360×500 logical pixels, supports scaling and standard keyboard navigation. Native tray menu offers Open, a prompt to open the live status window, and Quit. On Windows double-click opens the window.
+
+## Clean product preview vs internal QA
+
+The default Connect tab is a compact game selector, route status, unmeasured
+ping, and a disabled Connect action until the first-party relay network is
+ready. No user needs to see provider profiles, private config paths, manual
+measurements or helper-instance forms. No automatic connection or made-up
+game latency is shown. The optional Subscribe and Contact tabs remain.
+
+For the owner/developer's existing authorized Proton or private relay tests,
+explicitly launch internal QA mode from a terminal:
+
+    ROUTERUNE_INTERNAL_QA=1 cargo run --locked --release --no-default-features --features gui
+
+On Windows PowerShell, set `$env:ROUTERUNE_INTERNAL_QA = "1"` before launching.
+This is a UI visibility switch, not authorization to use a relay or a security
+boundary. Internal QA retains the existing profile approval, disconnect,
+real verification and dry-run tools. The normal window never scans provider
+profiles or launches the helper automatically; the product Connect button
+will become interactive only when first-party provisioning and game-scoped
+routing are implemented and tested.
 
 ## Safety and scope
 
@@ -20,7 +41,7 @@ The Linux Connect tab now requests activation/deactivation of a **dedicated, use
    ```
 
    The import may activate a VPN. Do not do this over a remote/SSH connection; stop other active VPNs first. Use a dedicated profile exclusively in RouteRune. No change is made to existing profiles by the app.
-3. Launch RouteRune. Click **Find WireGuard profiles**, choose your dedicated profile, confirm the routing scope, and click **Connect WireGuard**. NetworkManager may require authorization through the normal OS permissions. The app never calls sudo or asks for passwords.
+3. Launch RouteRune in internal QA mode as shown above. Click **Find WireGuard profiles**, choose your dedicated profile, confirm the routing scope, and click **Connect WireGuard**. NetworkManager may require authorization through the normal OS permissions. The app never calls sudo or asks for passwords.
 4. Optionally tick the explicit Proton `ip.me` IPv4 HTTPS verification box (or click the verification button later). `curl` is required for this optional check; it binds the request to the exact interface, disables proxies and redirects, and checks a valid IP response. The IP is not stored or displayed. Proton sees the request; no automatic telemetry. A successful result is traffic evidence, not a numeric handshake timestamp, game RTT, IPv6/DNS leak or kill-switch guarantee. A failed check leaves active/unverified status rather than pretending the tunnel works.
 5. Click **Disconnect**. The app checks NetworkManager for inactivity and prevents normal quit during a managed or uncertain connection. If the app is killed, use system network settings or `nmcli connection down uuid YOUR_PROFILE_UUID` to disconnect. The app refuses already-active profiles, refuses autoconnect, and does not delete or edit profiles. Do not run multiple controllers against the same profile.
 
@@ -112,7 +133,7 @@ This development mode connects an explicitly authorized, dedicated **existing** 
 
    The official installation can briefly activate the tunnel before being stopped. Do not do this via a remote session or with a game in progress. Keep the config folder accessible only to Administrators and SYSTEM; do not loosen permissions. Use the official client to check your route/DNS settings. These examples target a standard C: Windows installation.
 
-3. Launch RouteRune as a normal user. Find WireGuard profiles, select `rr-test`, acknowledge potential system-wide routing, then click Connect. If UAC appears, approve the Windows service action only if you recognize the exact operation. Click Check handshake after generating authorized traffic; if not accessible, review the timestamp in the official WireGuard UI. Service running alone is not a verified handshake, and a handshake is not proof of Internet/game traffic or lower ping.
+3. Launch RouteRune as a normal user in internal QA mode. Find WireGuard profiles, select `rr-test`, acknowledge potential system-wide routing, then click Connect. If UAC appears, approve the Windows service action only if you recognize the exact operation. Click Check handshake after generating authorized traffic; if not accessible, review the timestamp in the official WireGuard UI. Service running alone is not a verified handshake, and a handshake is not proof of Internet/game traffic or lower ping.
 4. Click Disconnect and verify stopped state. If the application is killed or cannot confirm the operation, inspect that exact service in Windows Services/official WireGuard controls before reusing it. Admin recovery (from local PowerShell): `sc.exe stop 'WireGuardTunnel$rr-test'`. To remove the dedicated service when no longer needed, use WireGuard's [documented enterprise uninstall command](https://git.zx2c4.com/wireguard-windows/about/docs/enterprise.md) with the exact tunnel name; this is not done automatically by RouteRune.
 
 Windows service acceptance uses a signed official MSI, fresh test keys and two local loopback peers in a disposable GitHub-hosted runner. No game server, public relay, user credential or broad routing change is involved. A real Riot ping improvement requires repeated observations on the owner's actual connection and a supported game OS. Riot recommends avoiding VPNs; no anti-cheat workarounds, game injection, or default route-specific optimization are claimed.
