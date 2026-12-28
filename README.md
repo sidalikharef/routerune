@@ -53,7 +53,7 @@ Do not use this tool with someone else's systems without authorization. For game
 
 ## Planned architecture
 
-Rust core and safe Linux route planner first; Tauri desktop interface and an optional minimal Go release-notification service later. Per-game routing, explicit opt-in connection, stable egress, encrypted tunnel management, and optional redundant paths require substantial work and testing. See [architecture](docs/architecture.md), [roadmap](docs/roadmap.md), [security](SECURITY.md), [release process](docs/release.md).
+Rust core and safe Linux route planner first, followed by a Tauri desktop interface. The separate optional [Go release-mail service](backend/release-mail/) is implemented as a development preview; it is not deployed or required by the CLI. Per-game routing, explicit opt-in connection, stable egress, encrypted tunnel management, and optional redundant paths require substantial work and testing. See [architecture](docs/architecture.md), [roadmap](docs/roadmap.md), [security](SECURITY.md), [release process](docs/release.md).
 
 ## Contribute
 
@@ -62,6 +62,6 @@ Early contributor issues: [routing helper #1](https://github.com/sidalikharef/ro
 
 ## Privacy and licensing
 
-No login, account or personal data is collected by this CLI. Local address names and metrics are printed only to the terminal. No release email collection exists yet. The planned optional release list must be separate, explicit opt-in/out, and must not gate the app or connection.
+No login, account or personal data is collected by this CLI. Local address names and metrics are printed only to the terminal. No live release email collection exists. The optional [release-mail service](backend/release-mail/) uses one PostgreSQL table, explicit double opt-in and token-based unsubscribe. It is separate from the network app and never gates connections. SMTP delivery and live database integration are not yet verified.
 
 Apache-2.0. See [LICENSE](LICENSE). WireGuard and ExitLag are independently owned names.
