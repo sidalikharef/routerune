@@ -51,6 +51,13 @@ impl RelayUi{
     let game=self.game();
     if old_game!=game {self.clear_choice(helper_id,config);self.round=None;self.decision=None;self.measurements_consent=false;for row in &mut self.rows{row.approved=false;}changed=true;}
     if !local::game_id_valid(&game){ui.label(RichText::new("Use a lowercase game ID.").small().color(MUTED));}
+    ui.collapsing("Local configuration help",|ui|{
+      ui.label("Proton VPN Free: personal testing only. Export your own authorized configuration; no endpoints or credentials are bundled.");
+      ui.hyperlink_to("Proton official WireGuard instructions","https://protonvpn.com/support/wireguard-configurations");
+      ui.label("RouteRune relay: self-host later on infrastructure you control; no RouteRune account is needed.");
+      ui.hyperlink_to("Self-host RouteRune relay documentation","https://github.com/sidalikharef/routerune/tree/integration/routerune-preview/docs/relay-deployment");
+      ui.label(RichText::new("Keep private keys in your local configuration file; never paste them in issues or relay lists.").small().color(MUTED));
+    });
     ui.collapsing("Import local relay list",|ui|{
       ui.add(egui::TextEdit::singleline(&mut self.manifest_path).hint_text("Authorized relay TSV path"));
       if ui.button("Load for review").clicked(){
