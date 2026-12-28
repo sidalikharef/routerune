@@ -108,10 +108,34 @@ try {
 finally {
   foreach ($name in @('rr-win-ci','rr-win-peer')) {
     $svc = 'WireGuardTunnel$' + $name
-    if (Get-Service -Name $svc -ErrorAction SilentlyContinue) {
-      & sc.exe stop $svc 2>$null | Out-Null
-      Invoke-WireGuardService '/uninstalltunnelservice' $name $true
+    $service = Get-Service -Name $svc -ErrorAction SilentlyContinue
+    if ($service) {
+      if ($service.Status -eq 'StartPending') {
+        $service.WaitForStatus('Running',[TimeSpan]::FromSeconds(30))
+        $service.Refresh()
+      }
+      if ($service.Status -eq 'Running') {
+        & sc.exe stop $svc
+        if ($LASTEXITCODE -ne 0) { throw "Fixture cleanup stop failed for $svc" }
+      }
+      $service.WaitForStatus('Stopped',[TimeSpan]::FromSeconds(30))
+      $service.Dispose()
+      Invoke-WireGuardService '/uninstalltunnelservice' $name
+      for ($attempt=0; $attempt -lt 20; $attempt++) {
+        $remaining=Get-Service -Name $svc -ErrorAction SilentlyContinue
+        if (-not $remaining) { break }
+        $remaining.Dispose()
+        Start-Sleep -Milliseconds 500
+      }
+      if (Get-Service -Name $svc -ErrorAction SilentlyContinue) { throw "Fixture cleanup did not remove $svc" }
+      Write-Host "Removed test service $svc"
     }
   }
-  Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+  Remove-Item -LiteralPath $root -Recurse -Force
+  if (Test-Path -LiteralPath $root) { throw 'Fixture folder cleanup failed' }
+  Write-Host 'Verified both test services and ephemeral config directory removed'
 }
+# The Rust test above explicitly checks its own exit status, and cleanup above
+# throws unless service and directory removal were verified. Reset the stale
+# native exit code only after successful test AND cleanup.
+exit 0
