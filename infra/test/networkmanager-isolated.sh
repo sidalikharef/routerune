@@ -36,8 +36,8 @@ echo "Setting up private WireGuard peer"
 ip -n rr-ci-peer link add rrpeer0 type wireguard
 ip netns exec rr-ci-peer wg set rrpeer0 private-key /etc/wireguard/rr-peer.key listen-port 51820 peer "$(cat /etc/wireguard/rr-client.pub)" allowed-ips 10.251.254.1/32
 ip -n rr-ci-peer addr add 10.251.254.2/32 dev rrpeer0
-ip -n rr-ci-peer route add 10.251.254.1/32 dev rrpeer0
 ip -n rr-ci-peer link set rrpeer0 up
+ip -n rr-ci-peer route add 10.251.254.1/32 dev rrpeer0
 cat > /etc/wireguard/rrtest0.conf <<CFG
 [Interface]
 PrivateKey = $(cat /etc/wireguard/rr-client.key)
