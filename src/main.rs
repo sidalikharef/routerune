@@ -33,16 +33,25 @@ fn report(name: &str, metrics: &Metrics) {
     );
 }
 
-fn connection_command(action: &str, mut args: impl Iterator<Item = String>) -> Result<bool, String> {
+fn connection_command(
+    action: &str,
+    mut args: impl Iterator<Item = String>,
+) -> Result<bool, String> {
     let (mut id, mut config) = (None, None);
     let (mut dry_seen, mut json) = (false, false);
     while let Some(flag) = args.next() {
         match flag.as_str() {
-            "--id" if id.is_none() => id = Some(Identity::parse(&args.next().ok_or("missing id")?)?),
-            "--config" if action == "connect" && config.is_none() => config = Some(args.next().ok_or("missing config path")?),
+            "--id" if id.is_none() => {
+                id = Some(Identity::parse(&args.next().ok_or("missing id")?)?)
+            }
+            "--config" if action == "connect" && config.is_none() => {
+                config = Some(args.next().ok_or("missing config path")?)
+            }
             "--dry-run" if !dry_seen => dry_seen = true,
             "--json" if !json => json = true,
-            "--apply" => return Err("privileged connection helper unavailable; no changes made".into()),
+            "--apply" => {
+                return Err("privileged connection helper unavailable; no changes made".into())
+            }
             _ => return Err("unknown or duplicate connection option".into()),
         }
     }
