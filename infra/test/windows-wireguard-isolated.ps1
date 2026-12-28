@@ -44,29 +44,41 @@ PersistentKeepalive = 1
   (Get-Service -Name $svc).WaitForStatus('Stopped',[TimeSpan]::FromSeconds(30))
   Write-Host 'Dedicated service is stopped'
 }
-function Get-WgPublicKey($key) {
-  $psi = New-Object System.Diagnostics.ProcessStartInfo
-  $psi.FileName = $wg
-  $psi.Arguments = 'pubkey'
-  $psi.UseShellExecute = $false
-  $psi.RedirectStandardInput = $true
-  $psi.RedirectStandardOutput = $true
-  $psi.CreateNoWindow = $true
-  $p = [System.Diagnostics.Process]::Start($psi)
-  # Supply the exact 44 ASCII bytes and EOF; no console encoding, BOM or newline conversion.
-  if ($key -notmatch "^[A-Za-z0-9+/]{43}=$") { throw "Invalid synthetic private-key length or format" }
-  $bytes = [System.Text.Encoding]::ASCII.GetBytes($key)
-  $p.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
-  $p.StandardInput.BaseStream.Flush()
-  $p.StandardInput.BaseStream.Close()
-  $value = $p.StandardOutput.ReadToEnd().Trim()
-  if (-not $p.WaitForExit(5000) -or $p.ExitCode -ne 0) { throw 'Fixture public-key derivation failed' }
-  return $value
+function New-FixtureKeyPair($name) {
+  # Use OpenSSL's X25519 key generation in the disposable runner, avoiding
+  # Windows wg.exe's stdin transport entirely. Verify DER type and exact lengths.
+  $openssl = 'C:\Program Files\Git\usr\bin\openssl.exe'
+  if (-not (Test-Path -LiteralPath $openssl)) {
+    $openssl = (Get-Command openssl.exe -ErrorAction Stop).Source
+  }
+  $privatePath = Join-Path $root "$name-private.der"
+  $publicPath = Join-Path $root "$name-public.der"
+  try {
+    & $openssl genpkey -algorithm X25519 -outform DER -out $privatePath
+    if ($LASTEXITCODE -ne 0) { throw 'OpenSSL X25519 generation failed' }
+    & $openssl pkey -inform DER -in $privatePath -pubout -outform DER -out $publicPath
+    if ($LASTEXITCODE -ne 0) { throw 'OpenSSL X25519 public key extraction failed' }
+    $priv = [IO.File]::ReadAllBytes($privatePath)
+    $pub = [IO.File]::ReadAllBytes($publicPath)
+    if ($priv.Length -ne 48 -or $pub.Length -ne 44) { throw 'Unexpected X25519 DER lengths' }
+    $privPrefix = [BitConverter]::ToString([byte[]]($priv[0..15])).Replace('-','')
+    $pubPrefix = [BitConverter]::ToString([byte[]]($pub[0..11])).Replace('-','')
+    if ($privPrefix -ne '302E020100300506032B656E04220420' -or $pubPrefix -ne '302A300506032B656E032100') { throw 'Unexpected X25519 DER headers' }
+    return [pscustomobject]@{
+      Private = [Convert]::ToBase64String([byte[]]($priv[16..47]))
+      Public = [Convert]::ToBase64String([byte[]]($pub[12..43]))
+    }
+  }
+  finally {
+    Remove-Item -LiteralPath $privatePath,$publicPath -Force -ErrorAction SilentlyContinue
+  }
 }
+
 try {
   Write-Host 'Generating ephemeral fixture keys'
-  $a=(& $wg genkey).Trim(); $b=(& $wg genkey).Trim()
-  $ap=Get-WgPublicKey $a; $bp=Get-WgPublicKey $b
+  $ka=New-FixtureKeyPair 'a'; $kb=New-FixtureKeyPair 'b'
+  $a=$ka.Private; $b=$kb.Private; $ap=$ka.Public; $bp=$kb.Public
+  $ka=$null;$kb=$null
   if ($a.Length -ne 44 -or $b.Length -ne 44 -or $ap.Length -ne 44 -or $bp.Length -ne 44) { throw 'Fixture key generation failed' }
   Prepare-Profile 'rr-win-ci' $a $bp '10.251.253.1' '10.251.253.2' '51875' '51876'
   Prepare-Profile 'rr-win-peer' $b $ap '10.251.253.2' '10.251.253.1' '51876' '51875'
