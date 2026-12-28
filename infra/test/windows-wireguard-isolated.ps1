@@ -76,16 +76,9 @@ try {
 }
 finally {
   foreach ($name in @('rr-win-ci','rr-win-peer')) {
-    if (Get-Service -Name ('WireGuardTunnel
-  }
-  Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
-}
-+$name) -ErrorAction SilentlyContinue) {
-      & sc.exe stop ('WireGuardTunnel
-  }
-  Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
-}
-+$name) 2>$null | Out-Null
+    $svc = 'WireGuardTunnel$' + $name
+    if (Get-Service -Name $svc -ErrorAction SilentlyContinue) {
+      & sc.exe stop $svc 2>$null | Out-Null
       Invoke-WireGuardService '/uninstalltunnelservice' $name $true
     }
   }
