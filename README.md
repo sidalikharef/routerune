@@ -2,7 +2,7 @@
 <h1 align="center">RouteRune</h1>
 <p align="center"><strong>Free, open-source route measurement. Build your own gaming network.</strong></p>
 
-RouteRune is a Rust-first, Linux-first project exploring responsive, user-owned gaming routes. It is an independent project, not an affiliate or clone of ExitLag. No paid subscription, account, login, ads, telemetry, or required cloud service. The initial implementation measures routes; it **does not** yet redirect game traffic, reduce your game ping, create a VPN, or offer public relay infrastructure.
+RouteRune is a Rust-first Linux and Windows project exploring responsive, user-owned gaming routes. It is an independent project, not an affiliate or clone of ExitLag. No paid subscription, account, login, ads, telemetry, or required cloud service. This development preview includes native desktop builds, route selection and experimental connection planning. It **does not** yet demonstrate game-traffic redirection, improved ping, a validated production VPN or hosted relay infrastructure.
 
 ## Current capabilities (development preview)
 
@@ -13,7 +13,20 @@ RouteRune is a Rust-first, Linux-first project exploring responsive, user-owned 
 - A transparent heuristic ranks eligible relay endpoints: median ms + 2 × jitter ms + 4 × failed connection percentage; more than 25% failures or insufficient jitter samples disqualify a route. Lower score is better for this measurement, not proof of game performance.
 - No changes to WireGuard, routes, firewall, namespaces, DNS, game process or egress. No privileges needed to run the CLI; configured tunnels and local probe listeners are the operator's responsibility.
 
-## Start
+## Native desktop preview (Linux and Windows)
+
+The [desktop app](apps/desktop-native/) uses native Rust egui/eframe, not a WebView. The compact window and tray provide Connect, optional release updates, and Contact. Build with Rust stable and the documented platform dependencies:
+
+```sh
+cd apps/desktop-native
+cargo +stable test --locked --no-default-features
+cargo +stable build --locked --release
+cargo +stable run --locked --release
+```
+
+On Linux, use `--no-default-features --features gui` to test the window without tray libraries if needed. Default builds include the native tray. The desktop never represents a dry-run as connected. Windows live networking is disabled pending VM validation.
+
+## Start (Rust CLI)
 
 Install Rust 1.85.1 (see [toolchain](rust-toolchain.toml)), Linux iproute2 and GNU coreutils. Then:
 
@@ -47,18 +60,28 @@ cargo run --locked -- measure \
   --count 4 --timeout-ms 750
 ```
 
-The addresses/interface names are examples, not discoverable RouteRune relays. Choose your own after configuring WireGuard separately. The program does not install WireGuard or ship a relay service. Bound: at most eight candidates, eight attempts each, 1.5 second timeout each. Failed verification skips the relay; no fallback to an unverified public endpoint. Exit codes: 0 healthy baseline plus eligible route (or help/version), 1 invalid input/measurement error, 2 no eligible route or unhealthy baseline.
+The addresses/interface names are examples, not discoverable RouteRune relays. Choose your own after configuring WireGuard separately. The CLI does not install WireGuard; an independent private relay kit is provided in [infra/relay](infra/relay/) with a deployment guide. Bound: at most eight candidates, eight attempts each, 1.5 second timeout each. Failed verification skips the relay; no fallback to an unverified public endpoint. Exit codes: 0 healthy baseline plus eligible route (or help/version), 1 invalid input/measurement error, 2 no eligible route or unhealthy baseline.
 
 Do not use this tool with someone else's systems without authorization. For game optimization, identical real game destinations, verified path/egress and repeat measurement are needed; comparing separate relay endpoints cannot establish improvement.
 
-## Planned architecture
+## Connection planning (dry-run)
 
-Rust core and safe Linux route planner first, followed by a Tauri desktop interface. The separate optional [Go release-mail service](backend/release-mail/) is implemented as a development preview; it is not deployed or required by the CLI. Per-game routing, explicit opt-in connection, stable egress, encrypted tunnel management, and optional redundant paths require substantial work and testing. See [architecture](docs/architecture.md), [roadmap](docs/roadmap.md), [security](SECURITY.md), [release process](docs/release.md).
+`routerune connect --id mygame --config ./operator.conf --json` and `routerune disconnect --id mygame --json` produce validated, machine-readable plans only. Default builds cannot establish a tunnel; `--apply` fails closed. An experimental, explicitly feature-gated x86-64 Linux root helper exists for isolated namespace provisioning, but remains unvalidated with real WireGuard and must not be treated as release-ready or a game connection. See [connection planner and UI contract](docs/connection-planner.md).
+
+## Relay directory and hosting
+
+- [Route directory and selection](docs/route-directory/): import locally authorized relay entries and comparable same-target measurements; keep direct as the safe fallback and pin a selected route until explicit disconnect. Bundled examples use documentation addresses only.
+- For personal testing, [Proton VPN Free supports WireGuard config downloads](https://protonvpn.com/support/wireguard-configurations). Use your own account/config locally; never share or redistribute private keys. Provider-specific fields not supported by the isolated helper are rejected rather than silently ignored. Do not assume provider relay RTT equals gameplay RTT.
+- [Self-host a private RouteRune relay](docs/relay-deployment/): invited peers, exact authorized destinations, scoped firewall/rollback. Your local server can host a private test fixture; to evaluate route optimization from Algeria, select a remote VPS or authorized community relay. No provider is required by the desktop app.
+- [Windows adapter](crates/windows-adapter/): official WireGuard service planning, mock lifecycle and disabled apply until VM acceptance.
+- [Optional Go release-mail backend](backend/release-mail/): one PostgreSQL subscriber table and explicit double opt-in. No account or billing required to use the application. Service not deployed.
+
+See [architecture](docs/architecture.md), [roadmap](docs/roadmap.md), [security](SECURITY.md), [release process](docs/release.md). No claim of actual game improvement until comparable game-target and real-device measurements are verified.
 
 ## Contribute
 
 This repository is early enough for foundational contributions. Start with [contributing](CONTRIBUTING.md), [code of conduct](CODE_OF_CONDUCT.md), open an issue, and submit an isolated PR with tests. Bug reports should be reproducible without production endpoints, private keys, account information, game traffic captures, or personal data. We welcome route-measurement improvements, Linux networking test fixtures, UI accessibility, packaging, docs and translations.
-Early contributor issues: [routing helper #1](https://github.com/sidalikharef/routerune/issues/1), [benchmark #2](https://github.com/sidalikharef/routerune/issues/2), [Tauri UI #3](https://github.com/sidalikharef/routerune/issues/3).
+Early contributor issues: [routing helper #1](https://github.com/sidalikharef/routerune/issues/1), [benchmark #2](https://github.com/sidalikharef/routerune/issues/2), [native UI #3](https://github.com/sidalikharef/routerune/issues/3).
 
 ## Privacy and licensing
 

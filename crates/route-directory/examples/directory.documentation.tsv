@@ -1,0 +1,3 @@
+# DOCUMENTATION ONLY. Non-routable placeholders deliberately fail runtime import.
+paris-example	operator-example	paris	192.0.2.10:19090	wg-paris-example
+marseille-example	operator-example	marseille	198.51.100.10:19090	wg-marseille-example
