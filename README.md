@@ -85,6 +85,18 @@ See [architecture](docs/architecture.md), [roadmap](docs/roadmap.md), [security]
 This repository is early enough for foundational contributions. Start with [contributing](CONTRIBUTING.md), [code of conduct](CODE_OF_CONDUCT.md), open an issue, and submit an isolated PR with tests. Bug reports should be reproducible without production endpoints, private keys, account information, game traffic captures, or personal data. We welcome route-measurement improvements, Linux networking test fixtures, UI accessibility, packaging, docs and translations.
 Early contributor issues: [routing helper #1](https://github.com/sidalikharef/routerune/issues/1), [benchmark #2](https://github.com/sidalikharef/routerune/issues/2), [native UI #3](https://github.com/sidalikharef/routerune/issues/3).
 
+## About the maintainer
+
+**[Sid-Ali Kharef](https://sidalikharef.cc)** — Creator, Project Lead & Core Maintainer of RouteRune.
+
+I am a full-stack software engineer based in Algeria, building independent, open-source tools. RouteRune explores transparent, user-owned network routing for games. The current project is a development preview; supported game routing, measured improvements and the community relay network still require real-device verification.
+
+- **Portfolio:** [sidalikharef.cc](https://sidalikharef.cc)
+- **GitHub:** [@sidalikharef](https://github.com/sidalikharef)
+- **Community:** Discord invitation pending. No invitation or hosted community relay is published yet. Use the repository's issue tracker for development feedback and [GitHub Security](https://github.com/sidalikharef/routerune/security) for private security reporting.
+
+The native Contact tab includes this maintainer information. Its optional Discord link is disabled by default; only add an owner-verified RouteRune-specific invite to the `DISCORD_INVITE` source constant after the community is ready. Do not reuse another project's invite.
+
 ## Privacy and licensing
 
 No login, account or personal data is collected by this CLI. Local address names and metrics are printed only to the terminal. No live release email collection exists. The optional [release-mail service](backend/release-mail/) uses one PostgreSQL table, explicit double opt-in and token-based unsubscribe. It is separate from the network app and never gates connections. SMTP delivery and live database integration are not yet verified.

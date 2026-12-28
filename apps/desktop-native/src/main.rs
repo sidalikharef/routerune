@@ -294,6 +294,23 @@ impl App {
     fn contact(ui: &mut egui::Ui) {
         ui.label(RichText::new("Contact RouteRune").strong().size(17.0));
         ui.label("Open-source software • Apache-2.0");
+        ui.label(RichText::new("About the maintainer").strong());
+        ui.label("Sid-Ali Kharef — Creator, Project Lead & Core Maintainer");
+        ui.hyperlink_to("Portfolio", "https://sidalikharef.cc");
+        ui.hyperlink_to("GitHub profile", "https://github.com/sidalikharef");
+        ui.separator();
+        ui.label(RichText::new("Community").strong());
+        // Owner-verified invite only. Leave disabled until the community is ready.
+        const DISCORD_INVITE: Option<&str> = None;
+        if let Some(invite) = DISCORD_INVITE {
+            ui.hyperlink_to("RouteRune Discord", invite);
+        } else {
+            ui.label(
+                RichText::new("Discord invitation pending")
+                    .small()
+                    .color(MUTED),
+            );
+        }
         ui.hyperlink_to(
             "Project and community",
             "https://github.com/sidalikharef/routerune",
