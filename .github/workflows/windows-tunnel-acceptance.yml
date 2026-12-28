@@ -1,0 +1,36 @@
+name: Isolated Windows tunnel acceptance
+on:
+  pull_request:
+    paths:
+      - 'apps/desktop-native/**'
+      - 'infra/test/windows-wireguard-isolated.ps1'
+      - '.github/workflows/windows-tunnel-acceptance.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows-wireguard:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install stable Rust
+        run: rustup toolchain install stable --profile minimal
+      - name: Compile Windows acceptance test
+        working-directory: apps/desktop-native
+        run: cargo +stable test --locked --no-default-features --test windows_wireguard_smoke --no-run
+      - name: Install signed official WireGuard in ephemeral VM
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $msi = Join-Path $env:RUNNER_TEMP 'wireguard-amd64-1.1.1.msi'
+          Invoke-WebRequest -UseBasicParsing -Uri 'https://download.wireguard.com/windows-client/wireguard-amd64-1.1.1.msi' -OutFile $msi
+          $signature = Get-AuthenticodeSignature -LiteralPath $msi
+          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'WireGuard') { throw 'Official MSI signature not verified' }
+          $p = Start-Process msiexec.exe -ArgumentList @('/i',('"' + $msi + '"'),'/qn','/norestart','DO_NOT_LAUNCH=1') -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Official MSI installation failed: $($p.ExitCode)" }
+      - name: Verify real Windows service control and local handshake
+        shell: powershell
+        env:
+          ROUTERUNE_WINDOWS_ISOLATED_TEST: '1'
+        run: .\infra\test\windows-wireguard-isolated.ps1

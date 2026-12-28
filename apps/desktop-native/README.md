@@ -4,7 +4,7 @@ Compact cross-platform Rust UI using egui/eframe's native OpenGL glow renderer, 
 
 ## Safety and scope
 
-The Linux Connect tab now requests activation/deactivation of a **dedicated, user-imported NetworkManager WireGuard profile** using the operating system's existing permissions (no elevated desktop process, no shell, no private-key reads). This is a **personal full-device VPN test**, not game-only routing, and may affect all Internet traffic and DNS. The game-route workspace and experimental isolated helper are still dry-run only; Windows live connectivity is not implemented.
+The Linux Connect tab now requests activation/deactivation of a **dedicated, user-imported NetworkManager WireGuard profile** using the operating system's existing permissions (no elevated desktop process, no shell, no private-key reads). This is a **personal full-device VPN test**, not game-only routing, and may affect all Internet traffic and DNS. The game-route workspace and experimental isolated helper are still dry-run only; Windows has a separate dedicated-service personal tunnel path, described below. Game-only routes remain disabled.
 
 ### Fedora first connection (Proton or your own relay)
 
@@ -40,24 +40,24 @@ The core-only tests exercise relay ID validation, dry-run contract rejection, an
 
 Fedora/Linux: install a C compiler, pkg-config, OpenGL/X11/Wayland development dependencies as required by eframe, GTK 3 development headers and compatible AppIndicator/Ayatana AppIndicator libraries for tray-icon. GNOME may need an AppIndicator/KStatusNotifierItem extension. The GTK event loop lives in its own thread on Linux; Windows uses the existing native event loop. The Hide to tray button requires an explicit checkbox confirmation that the icon is visible; window-manager Close and Quit exit normally, and tray failure does not automatically hide the window. Actual GNOME/Wayland tray availability and hidden-window restore require desktop hardware/session verification.
 
-Windows: use the stable MSVC Rust toolchain and Visual Studio C++ build tools, then the same build command on Windows. The UI's network helper remains disabled on Windows. No installer, signing, auto-update, or native Windows WireGuard connection is claimed.
+Windows: use stable MSVC Rust and Visual Studio C++ build tools, then the same build command. Use a dedicated official WireGuard service as described below. The game route planner remains dry-run only. No installer, signing or auto-updater is provided.
 
 ## Verification status
 
-Development status: core and GUI builds are tested in native CI. The isolated Linux acceptance workflow uses a disposable container, generated local WireGuard keys, private peer, actual NetworkManager activation, ping through the tunnel, kernel handshake timestamp and verified deactivation. It does not validate a real Proton account, public game RTT, GNOME tray hardware, or Windows live connectivity. Those require owner/device testing.
+Development status: core and GUI builds are tested in native CI. The isolated Linux acceptance workflow uses a disposable container, generated local WireGuard keys, private peer, actual NetworkManager activation, ping through the tunnel, kernel handshake timestamp and verified deactivation. It does not validate a real Proton account, public game RTT, or desktop hardware. The separate Windows acceptance checks an actual dedicated service lifecycle and attempted local handshake in a disposable runner. User-specific Proton/UAC behavior and real game traffic require owner/device testing.
 
 
 ## Preview artifacts and Fedora packaging
 
 Download the appropriate artifact from the successful [Native desktop build workflow](https://github.com/sidalikharef/routerune/actions/workflows/native-desktop.yml), unzip it, and run as an ordinary user. On Fedora install the distribution's normal GTK and indicator runtime libraries; for building the tray version, these official Fedora packages are relevant: [gtk3-devel](https://packages.fedoraproject.org/pkgs/gtk3/gtk3-devel/), [libappindicator-gtk3-devel](https://packages.fedoraproject.org/pkgs/libappindicator/libappindicator-gtk3-devel/), or [libayatana-appindicator-gtk3-devel](https://packages.fedoraproject.org/pkgs/libayatana-appindicator/libayatana-appindicator-gtk3-devel/). GNOME may require an AppIndicator extension. Other normal OpenGL/Wayland/X11 compile dependencies may be needed. Build locally with `cargo build --locked --release` from this directory for your distro's ABI. The no-tray fallback is `cargo build --locked --release --no-default-features --features gui`. Set executable permissions on an extracted Linux binary (`chmod +x routerune-desktop`).
 
-For Windows use the unsigned portable preview executable from the Windows artifact. No MSI installer, Authenticode signature, auto-updater, or verified Windows WireGuard connection exists. Do not install it as an administrator.
+For Windows use the unsigned portable preview executable from the Windows artifact. No RouteRune MSI installer, Authenticode signature or auto-updater exists. Keep RouteRune itself unprivileged.
 
 The application creates no system configuration, services or autostart entries. User-level desktop launching and packaging are separate from actual networking.
 
 ## Future authenticated helper boundary
 
-The optional game-route planner still accepts only validated dry-run output. The separate Linux personal test uses NetworkManager as the existing OS privilege boundary. A game-specific adapter still needs authenticated helper operations and real-device rollback acceptance. Windows remains unavailable for live connectivity.
+The optional game-route planner still accepts only validated dry-run output. The separate Linux personal test uses NetworkManager as the existing OS privilege boundary. A game-specific adapter still needs authenticated helper operations and real-device rollback acceptance. The separate Windows service controller does not enable game-specific route Apply.
 ## Game and region workspace
 
 Connect starts with CS2 and a Direct / no route applied selection. Choose a custom lowercase game identifier (letters, digits, hyphens or underscores) or a preferred region. There is no bundled relay directory. A region filters manual relay choices, and is only a tie-break preference for the offline measured-route policy. It cannot override evidence.
@@ -66,7 +66,7 @@ Connect starts with CS2 and a Direct / no route applied selection. Choose a cust
 2. Review the exact staged metadata and explicitly check the relays you have provider permission to use and whose matching local WireGuard profile you have independently verified. Click **Import reviewed relays** for the selected game. The directory library validates exact approval, uniqueness, identifiers and private addresses. Unchecked rows are excluded. Switching games requires separate authorization; approved metadata remains only in this process, not on disk.
 3. Choose a manual local profile (unmeasured) or an imported relay. Use the matching local configuration path; its private key stays in the user's own file, not the list, app repository, or logs. The separate local helper instance ID must be 1–10 lowercase ASCII letters/numbers, because directory slugs are not necessarily valid namespace names. Changing the selected game/region/relay clears the previous config association.
 4. Optional: import authorized actual target RTT measurement data through **Local measurement evidence**. The preview performs no probe itself. See JSON structure below. Compare only the same exact game, IP/port, protocol and method against direct baseline in the same fresh round. Relay TCP handshakes never count as authorized target RTT. The displayed policy score includes median, jitter and packet-loss penalty, and is not a ping measurement. No comparable evidence means direct/default or no measured route; there are no simulated speeds or ping figures. Re-evaluation and use of a recommendation require explicit clicks.
-5. **Pin planned session** freezes game, region, selected relay/manual profile and local config path until **End pinned session**. This is a local preview state, not confirmation of a connected tunnel. It never automatically changes routes mid-match or after receiving other measurements. Actual game-route Apply and all Windows tunnel operations remain disabled.
+5. **Pin planned session** freezes game, region, selected relay/manual profile and local config path until **End pinned session**. This is a local preview state, not confirmation of a connected tunnel. It never automatically changes routes mid-match or after receiving other measurements. Actual game-route Apply remains disabled.
 
 ### Local measurement JSON structure (no data bundled)
 
@@ -83,4 +83,36 @@ Do not paste private keys, credentials, local relay files or private addresses i
 
 The **Game ping comparison** panel compares manually recorded in-game latency (direct → tunnel → direct) with equal sample counts, median and p95. It labels drifting baselines and connection problems, and only flags a sampled gain if the tunnel median is at least 5 ms lower than both direct rounds with no worse p95. No packets are sent to game servers and no automated game/client access occurs. The measured game preset includes League of Legends; the relay region filter remains distinct from Riot account region.
 
-Riot supports Windows/macOS only ([official requirements](https://support.riotgames.com/en-us/league-of-legends/performance/minimum-and-recommended-system-requirements-league-of-legends)), and [recommends avoiding VPNs](https://support.riotgames.com/en-us/league-of-legends/connectivity/basic-connections-troubleshooting-guide). Ctrl+F shows in-game ping ([Riot instructions](https://support.riotgames.com/en-us/league-of-legends/gameplay/smart-ping/)). The personal Linux tunnel test is not a LoL client or anti-cheat workaround. If a user independently chooses an authorized test with their own VPN on a supported computer, use non-ranked custom games, identical region/mode and similar conditions, and don't change routes during a match. If connectivity worsens, stop and keep direct. Real game instances can change; this is an observational comparison, not a guaranteed improvement, packet-loss measurement or proof of identical endpoints. Windows live tunnel control remains pending separate validation.
+Riot supports Windows/macOS only ([official requirements](https://support.riotgames.com/en-us/league-of-legends/performance/minimum-and-recommended-system-requirements-league-of-legends)), and [recommends avoiding VPNs](https://support.riotgames.com/en-us/league-of-legends/connectivity/basic-connections-troubleshooting-guide). Ctrl+F shows in-game ping ([Riot instructions](https://support.riotgames.com/en-us/league-of-legends/gameplay/smart-ping/)). The personal Linux tunnel test is not a LoL client or anti-cheat workaround. If a user independently chooses an authorized test with their own VPN on a supported computer, use non-ranked custom games, identical region/mode and similar conditions, and don't change routes during a match. If connectivity worsens, stop and keep direct. Real game instances can change; this is an observational comparison, not a guaranteed improvement, packet-loss measurement or proof of identical endpoints. Windows personal tunnel control uses the dedicated service setup below; game-only routing remains unavailable.
+
+
+## Windows first connection
+
+This development mode connects an explicitly authorized, dedicated **existing** official WireGuard tunnel service. The operating system controls the service; RouteRune does not install drivers, create services, read private keys, modify ACLs or edit VPN/DNS/firewall settings. It refuses already-active/automatic-start or non-dedicated services and refuses custom script execution. It checks the installed WireGuard executable signature and exact service identity. Start/stop use the exact service name; a normal Windows UAC prompt may appear if service control needs administrative authorization. Keep RouteRune itself unprivileged.
+
+**One-time setup by the owner or Windows administrator (local desktop only):**
+
+1. Install the [official WireGuard for Windows client](https://www.wireguard.com/install/). Use your own authorized provider or private relay .conf. Review the config and never enable WireGuard's dangerous script-execution registry option.
+2. Close games and stop other VPNs. Open Administrator PowerShell. The following uses a fresh dedicated folder; stop if it already exists so no existing configurations or permissions are overwritten. Replace the source path with your own private config. Keep an original backup and do not share the key.
+
+   ```powershell
+   $dir = 'C:\ProgramData\RouteRune\WireGuard'
+   if (Test-Path -LiteralPath $dir) { throw 'Dedicated directory already exists; review its owner and permissions first.' }
+   New-Item -ItemType Directory -Path $dir | Out-Null
+   icacls.exe $dir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F'
+   if ($LASTEXITCODE -ne 0) { throw 'ACL setup failed' }
+   $conf = Join-Path $dir 'rr-test.conf'
+   Copy-Item -LiteralPath 'C:\path\to\your-own.conf' -Destination $conf
+   $p = Start-Process -FilePath 'C:\Program Files\WireGuard\wireguard.exe' -ArgumentList @('/installtunnelservice',$conf) -Wait -PassThru
+   if ($p.ExitCode -ne 0) { throw 'Tunnel service setup failed' }
+   sc.exe config 'WireGuardTunnel$rr-test' start= demand
+   if ($LASTEXITCODE -ne 0) { throw 'Manual startup setup failed' }
+   sc.exe stop 'WireGuardTunnel$rr-test'
+   ```
+
+   The official installation can briefly activate the tunnel before being stopped. Do not do this via a remote session or with a game in progress. Keep the config folder accessible only to Administrators and SYSTEM; do not loosen permissions. Use the official client to check your route/DNS settings. These examples target a standard C: Windows installation.
+
+3. Launch RouteRune as a normal user. Find WireGuard profiles, select `rr-test`, acknowledge potential system-wide routing, then click Connect. If UAC appears, approve the Windows service action only if you recognize the exact operation. Click Check handshake after generating authorized traffic; if not accessible, review the timestamp in the official WireGuard UI. Service running alone is not a verified handshake, and a handshake is not proof of Internet/game traffic or lower ping.
+4. Click Disconnect and verify stopped state. If the application is killed or cannot confirm the operation, inspect that exact service in Windows Services/official WireGuard controls before reusing it. Admin recovery (from local PowerShell): `sc.exe stop 'WireGuardTunnel$rr-test'`. To remove the dedicated service when no longer needed, use WireGuard's [documented enterprise uninstall command](https://git.zx2c4.com/wireguard-windows/about/docs/enterprise.md) with the exact tunnel name; this is not done automatically by RouteRune.
+
+Windows service acceptance uses a signed official MSI, fresh test keys and two local loopback peers in a disposable GitHub-hosted runner. No game server, public relay, user credential or broad routing change is involved. A real Riot ping improvement requires repeated observations on the owner's actual connection and a supported game OS. Riot recommends avoiding VPNs; no anti-cheat workarounds, game injection, or default route-specific optimization are claimed.
