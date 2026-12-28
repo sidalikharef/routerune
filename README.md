@@ -24,7 +24,7 @@ cargo build --locked --release
 cargo run --locked --release
 ```
 
-On Linux, use `--no-default-features --features gui` to test the window without tray libraries if needed. Default builds include the native tray. Rustup users can add `+stable` after `cargo`; distro Cargo (e.g. Fedora) must omit it. The desktop never represents a dry-run as connected. Linux has a separate personal VPN Connect/Disconnect path through an existing, authorized NetworkManager WireGuard profile; see [first-time Fedora setup](apps/desktop-native/#fedora-first-connection-proton-or-your-own-relay). It may route all device traffic; game-only routing and game latency improvement remain unverified. Windows live networking is disabled pending VM validation.
+On Linux, use `--no-default-features --features gui` to test the window without tray libraries if needed. Default builds include the native tray. Rustup users can add `+stable` after `cargo`; distro Cargo (e.g. Fedora) must omit it. The desktop never represents a dry-run as connected. Linux has a separate personal VPN Connect/Disconnect path through an existing, authorized NetworkManager WireGuard profile; see [first-time Fedora setup](apps/desktop-native/#fedora-first-connection-proton-or-your-own-relay). It may route all device traffic; game-only routing and game latency improvement remain unverified. Windows has a dedicated official WireGuard service test path ([first-time setup](apps/desktop-native/#windows-first-connection)); game-specific routing and measured Riot latency still require real-device evidence.
 
 ## Start (Rust CLI)
 
@@ -73,7 +73,7 @@ Do not use this tool with someone else's systems without authorization. For game
 - [Route directory and selection](docs/route-directory/): import locally authorized relay entries and comparable same-target measurements; keep direct as the safe fallback and pin a selected route until explicit disconnect. Bundled examples use documentation addresses only.
 - For personal testing, [Proton VPN Free supports WireGuard config downloads](https://protonvpn.com/support/wireguard-configurations). Use your own account/config locally; never share or redistribute private keys. Provider-specific fields not supported by the isolated helper are rejected rather than silently ignored. Do not assume provider relay RTT equals gameplay RTT.
 - [Self-host a private RouteRune relay](docs/relay-deployment/): invited peers, exact authorized destinations, scoped firewall/rollback. Your local server can host a private test fixture; to evaluate route optimization from Algeria, select a remote VPS or authorized community relay. No provider is required by the desktop app.
-- [Windows adapter](crates/windows-adapter/): official WireGuard service planning, mock lifecycle and disabled apply until VM acceptance.
+- [Windows adapter](crates/windows-adapter/): game-specific WireGuard planning and simulated lifecycle; the separate desktop module uses an existing dedicated official Windows service for personal VPN tests.
 - [Optional Go release-mail backend](backend/release-mail/): one PostgreSQL subscriber table and explicit double opt-in. No account or billing required to use the application. Service not deployed.
 
 See [architecture](docs/architecture.md), [roadmap](docs/roadmap.md), [security](SECURITY.md), [release process](docs/release.md). No claim of actual game improvement until comparable game-target and real-device measurements are verified.

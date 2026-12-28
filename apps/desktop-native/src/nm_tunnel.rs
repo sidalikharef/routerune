@@ -18,6 +18,7 @@ pub enum State {
     Disconnected,
     Active(String),
     TrafficVerified(String),
+    HandshakeVerified(String),
     Unknown,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
