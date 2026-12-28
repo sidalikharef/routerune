@@ -30,6 +30,7 @@ jobs:
           $p = Start-Process msiexec.exe -ArgumentList @('/i',('"' + $msi + '"'),'/qn','/norestart','DO_NOT_LAUNCH=1') -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "Official MSI installation failed: $($p.ExitCode)" }
       - name: Verify real Windows service control and local handshake
+        timeout-minutes: 5
         shell: powershell
         env:
           ROUTERUNE_WINDOWS_ISOLATED_TEST: '1'
