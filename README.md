@@ -1,6 +1,7 @@
 <p align="center"><img src="assets/logo.svg" width="180" alt="RouteRune logo"></p>
 <h1 align="center">RouteRune</h1>
 <p align="center"><strong>Free, open-source route measurement. Build your own gaming network.</strong></p>
+<p align="center"><strong>In development · No released binaries or hosted relays yet</strong> · <a href="https://discord.gg/av6QbXYv9">Join the RouteRune Discord</a></p>
 
 RouteRune is a Rust-first Linux and Windows project exploring responsive, user-owned gaming routes. It is an independent project, not an affiliate or clone of ExitLag. No paid subscription, account, login, ads, telemetry, or required cloud service. This development preview includes native desktop builds, route selection, a Linux NetworkManager personal WireGuard activation path and experimental game connection planning. It **does not** yet demonstrate game-traffic redirection, improved ping, a validated production VPN or hosted relay infrastructure.
 
@@ -85,17 +86,28 @@ See [architecture](docs/architecture.md), [roadmap](docs/roadmap.md), [security]
 This repository is early enough for foundational contributions. Start with [contributing](CONTRIBUTING.md), [code of conduct](CODE_OF_CONDUCT.md), open an issue, and submit an isolated PR with tests. Bug reports should be reproducible without production endpoints, private keys, account information, game traffic captures, or personal data. We welcome route-measurement improvements, Linux networking test fixtures, UI accessibility, packaging, docs and translations.
 Early contributor issues: [routing helper #1](https://github.com/sidalikharef/routerune/issues/1), [benchmark #2](https://github.com/sidalikharef/routerune/issues/2), [native UI #3](https://github.com/sidalikharef/routerune/issues/3).
 
-## About the maintainer
+## Founder & contact
 
-**[Sid-Ali Kharef](https://sidalikharef.cc)** — Creator, Project Lead & Core Maintainer of RouteRune.
+<table>
+<tr>
+<td width="150" align="center" valign="top">
+<a href="https://github.com/sidalikharef"><img src="https://sidalikharef.cc/images/profile/sid-ali-kharef1.png" width="132" alt="Sid-Ali Kharef"></a>
+</td>
+<td valign="top">
+<strong><a href="https://sidalikharef.cc">Sid-Ali Kharef</a></strong><br>
+Founder, Project Lead &amp; Core Maintainer of RouteRune.<br><br>
+<strong>Portfolio:</strong> <a href="https://sidalikharef.cc">sidalikharef.cc</a><br>
+<strong>GitHub:</strong> <a href="https://github.com/sidalikharef">@sidalikharef</a><br>
+<strong>LinkedIn:</strong> <a href="https://www.linkedin.com/in/sid-ali-kharef-b5195419b/">Sid-Ali Kharef</a><br>
+<strong>Contact:</strong> <a href="mailto:sidalikharef@gmail.com">sidalikharef@gmail.com</a><br>
+<strong>Community:</strong> <a href="https://discord.gg/av6QbXYv9">RouteRune Discord</a>
+</td>
+</tr>
+</table>
 
-I am a full-stack software engineer based in Algeria, building independent, open-source tools. RouteRune explores transparent, user-owned network routing for games. The current project is a development preview; supported game routing, measured improvements and the community relay network still require real-device verification.
+RouteRune is an independent open-source project in active development. Join the community to share feedback, discuss development and contribute. A community invitation is not access to a hosted relay network. If the Discord invite expires, request a refreshed link through [GitHub Issues](https://github.com/sidalikharef/routerune/issues). The native Contact tab includes the same maintainer and community links.
 
-- **Portfolio:** [sidalikharef.cc](https://sidalikharef.cc)
-- **GitHub:** [@sidalikharef](https://github.com/sidalikharef)
-- **Community:** Discord invitation pending. No invitation or hosted community relay is published yet. Use the repository's issue tracker for development feedback and [GitHub Security](https://github.com/sidalikharef/routerune/security) for private security reporting.
-
-The native Contact tab includes this maintainer information. Its optional Discord link is disabled by default; only add an owner-verified RouteRune-specific invite to the `DISCORD_INVITE` source constant after the community is ready. Do not reuse another project's invite.
+Report vulnerabilities privately through [GitHub Security](https://github.com/sidalikharef/routerune/security) as described in [SECURITY.md](SECURITY.md). Do not share private keys, raw personal network details or credentials in Discord or public issues.
 
 ## Privacy and licensing
 
