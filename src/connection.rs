@@ -15,17 +15,29 @@ pub struct Identity(String);
 
 impl Identity {
     pub fn parse(id: &str) -> Result<Self, &'static str> {
-        if id.is_empty() || id.len() > 10 || !id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()) {
+        if id.is_empty()
+            || id.len() > 10
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        {
             return Err("connection id must be 1–10 lowercase ASCII letters/digits");
         }
         Ok(Self(id.into()))
     }
-    fn namespace(&self) -> String { format!("rr-{}", self.0) }
-    fn interface(&self) -> String { format!("rrwg{}", self.0) }
+    fn namespace(&self) -> String {
+        format!("rr-{}", self.0)
+    }
+    fn interface(&self) -> String {
+        format!("rrwg{}", self.0)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Cidr { address: IpAddr, prefix: u8 }
+struct Cidr {
+    address: IpAddr,
+    prefix: u8,
+}
 
 fn cidrs(value: &str, limit: usize) -> Result<Vec<Cidr>, &'static str> {
     let mut out = Vec::new();
@@ -38,7 +50,9 @@ fn cidrs(value: &str, limit: usize) -> Result<Vec<Cidr>, &'static str> {
             return Err("invalid CIDR prefix or too many CIDRs");
         }
         let cidr = Cidr { address, prefix };
-        if out.contains(&cidr) { return Err("duplicate CIDR"); }
+        if out.contains(&cidr) {
+            return Err("duplicate CIDR");
+        }
         out.push(cidr);
     }
     Ok(out)
@@ -46,15 +60,26 @@ fn cidrs(value: &str, limit: usize) -> Result<Vec<Cidr>, &'static str> {
 
 fn key_format(value: &str) -> bool {
     let b = value.as_bytes();
-    b.len() == 44 && b[43] == b'=' && b[..43].iter().all(|c| c.is_ascii_alphanumeric() || *c == b'+' || *c == b'/')
+    b.len() == 44
+        && b[43] == b'='
+        && b[..43]
+            .iter()
+            .all(|c| c.is_ascii_alphanumeric() || *c == b'+' || *c == b'/')
 }
 
 /// Only operational metadata survives parsing; key contents aren't retained.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Config { addresses: Vec<Cidr>, routes: Vec<Cidr>, endpoint: SocketAddr, mtu: Option<u16> }
+pub struct Config {
+    addresses: Vec<Cidr>,
+    routes: Vec<Cidr>,
+    endpoint: SocketAddr,
+    mtu: Option<u16>,
+}
 
 pub fn parse_config(text: &str) -> Result<Config, &'static str> {
-    if text.len() > MAX_CONFIG { return Err("config exceeds 32 KiB"); }
+    if text.len() > MAX_CONFIG {
+        return Err("config exceeds 32 KiB");
+    }
     let mut section = "";
     let mut sections = HashSet::new();
     let mut fields = HashSet::new();
@@ -62,7 +87,9 @@ pub fn parse_config(text: &str) -> Result<Config, &'static str> {
     let (mut private_key, mut public_key) = (false, false);
     for raw in text.lines() {
         let line = raw.split('#').next().unwrap_or("").trim();
-        if line.is_empty() { continue; }
+        if line.is_empty() {
+            continue;
+        }
         if line == "[Interface]" || line == "[Peer]" {
             if !sections.insert(line) || (line == "[Peer]" && !sections.contains("[Interface]")) {
                 return Err("exactly one interface followed by one peer is supported");
@@ -72,19 +99,32 @@ pub fn parse_config(text: &str) -> Result<Config, &'static str> {
         }
         let (field, value) = line.split_once('=').ok_or("invalid config syntax")?;
         let (field, value) = (field.trim(), value.trim());
-        if value.is_empty() || !fields.insert((section, field)) { return Err("empty or duplicate field"); }
+        if value.is_empty() || !fields.insert((section, field)) {
+            return Err("empty or duplicate field");
+        }
         match (section, field) {
             ("[Interface]", "PrivateKey") => {
-                if !key_format(value) { return Err("invalid private key format"); }
+                if !key_format(value) {
+                    return Err("invalid private key format");
+                }
                 private_key = true;
             }
             ("[Peer]", "PublicKey") | ("[Peer]", "PresharedKey") => {
-                if !key_format(value) { return Err("invalid peer key format"); }
-                if field == "PublicKey" { public_key = true; }
+                if !key_format(value) {
+                    return Err("invalid peer key format");
+                }
+                if field == "PublicKey" {
+                    public_key = true;
+                }
             }
             ("[Interface]", "Address") => {
                 let ips = cidrs(value, 8)?;
-                if ips.iter().any(|i| i.address.is_unspecified() || i.address.is_loopback() || i.address.is_multicast() || i.prefix == 0) {
+                if ips.iter().any(|i| {
+                    i.address.is_unspecified()
+                        || i.address.is_loopback()
+                        || i.address.is_multicast()
+                        || i.prefix == 0
+                }) {
                     return Err("invalid interface address");
                 }
                 addresses = Some(ips);
@@ -92,14 +132,20 @@ pub fn parse_config(text: &str) -> Result<Config, &'static str> {
             ("[Peer]", "AllowedIPs") => routes = Some(cidrs(value, 32)?),
             ("[Peer]", "Endpoint") => {
                 let addr: SocketAddr = value.parse().map_err(|_| "numeric endpoint required")?;
-                if addr.port() == 0 || addr.ip().is_unspecified() || addr.ip().is_loopback() || addr.ip().is_multicast() {
+                if addr.port() == 0
+                    || addr.ip().is_unspecified()
+                    || addr.ip().is_loopback()
+                    || addr.ip().is_multicast()
+                {
                     return Err("invalid endpoint");
                 }
                 endpoint = Some(addr);
             }
             ("[Interface]", "MTU") => {
                 let n = value.parse::<u16>().map_err(|_| "invalid MTU")?;
-                if !(1280..=9000).contains(&n) { return Err("MTU out of range"); }
+                if !(1280..=9000).contains(&n) {
+                    return Err("MTU out of range");
+                }
                 mtu = Some(n);
             }
             ("[Interface]", "ListenPort") | ("[Peer]", "PersistentKeepalive") => {
@@ -108,25 +154,45 @@ pub fn parse_config(text: &str) -> Result<Config, &'static str> {
             _ => return Err("unsupported field; hooks, DNS, Table and SaveConfig forbidden"),
         }
     }
-    if !private_key || !public_key { return Err("interface and peer keys required"); }
+    if !private_key || !public_key {
+        return Err("interface and peer keys required");
+    }
     let addresses = addresses.ok_or("Address required")?;
     let routes = routes.ok_or("AllowedIPs required")?;
-    if routes.iter().any(|r| !addresses.iter().any(|a| a.address.is_ipv4() == r.address.is_ipv4())) {
+    if routes.iter().any(|r| {
+        !addresses
+            .iter()
+            .any(|a| a.address.is_ipv4() == r.address.is_ipv4())
+    }) {
         return Err("route family lacks interface address");
     }
-    Ok(Config { addresses, routes, endpoint: endpoint.ok_or("Endpoint required")?, mtu })
+    Ok(Config {
+        addresses,
+        routes,
+        endpoint: endpoint.ok_or("Endpoint required")?,
+        mtu,
+    })
 }
 
 pub fn read_config(path: &Path) -> Result<Config, &'static str> {
-    if !fs::symlink_metadata(path).map_err(|_| "cannot inspect configuration")?.is_file() {
+    if !fs::symlink_metadata(path)
+        .map_err(|_| "cannot inspect configuration")?
+        .is_file()
+    {
         return Err("configuration must be a regular file, not a symlink");
     }
     let file = File::open(path).map_err(|_| "cannot open configuration")?;
-    if !file.metadata().map_err(|_| "cannot inspect configuration")?.is_file() {
+    if !file
+        .metadata()
+        .map_err(|_| "cannot inspect configuration")?
+        .is_file()
+    {
         return Err("configuration must be a regular file");
     }
     let mut text = String::new();
-    file.take((MAX_CONFIG + 1) as u64).read_to_string(&mut text).map_err(|_| "cannot read UTF-8 configuration")?;
+    file.take((MAX_CONFIG + 1) as u64)
+        .read_to_string(&mut text)
+        .map_err(|_| "cannot read UTF-8 configuration")?;
     parse_config(&text)
 }
 
@@ -154,10 +220,30 @@ pub struct Plan {
 
 impl Plan {
     pub fn connect(identity: Identity, config: Config) -> Self {
-        let Config { addresses: _addresses, routes: _routes, endpoint: _endpoint, mtu } = config;
-        let mut steps = vec![Step::ReserveOwnedIdentity, Step::CreateNamespace, Step::CreateWireGuardLink, Step::MoveLinkIntoNamespace, Step::ConfigureWireGuard, Step::BringLoopbackUp, Step::ConfigureAddresses];
-        if mtu.is_some() { steps.push(Step::ConfigureMtu); }
-        steps.extend([Step::BringLinkUp, Step::InstallNamespaceRoutes, Step::VerifyNamespaceIsolation, Step::MarkReady]);
+        let Config {
+            addresses: _addresses,
+            routes: _routes,
+            endpoint: _endpoint,
+            mtu,
+        } = config;
+        let mut steps = vec![
+            Step::ReserveOwnedIdentity,
+            Step::CreateNamespace,
+            Step::CreateWireGuardLink,
+            Step::MoveLinkIntoNamespace,
+            Step::ConfigureWireGuard,
+            Step::BringLoopbackUp,
+            Step::ConfigureAddresses,
+        ];
+        if mtu.is_some() {
+            steps.push(Step::ConfigureMtu);
+        }
+        steps.extend([
+            Step::BringLinkUp,
+            Step::InstallNamespaceRoutes,
+            Step::VerifyNamespaceIsolation,
+            Step::MarkReady,
+        ]);
         Self { identity, steps }
     }
     pub fn render(&self, json: bool) -> String {
@@ -167,14 +253,25 @@ impl Plan {
 }
 
 pub fn disconnect_plan(id: &Identity, json: bool) -> String {
-    let steps = ["AssertOwnedIdentity", "StopOwnedProcesses", "DeleteOwnedLink", "DeleteOwnedNamespace", "ReleaseOwnership"].map(str::to_owned);
+    let steps = [
+        "AssertOwnedIdentity",
+        "StopOwnedProcesses",
+        "DeleteOwnedLink",
+        "DeleteOwnedNamespace",
+        "ReleaseOwnership",
+    ]
+    .map(str::to_owned);
     render("disconnect", id, &steps, json)
 }
 
 fn render(action: &str, id: &Identity, steps: &[String], json: bool) -> String {
     // All serialized strings are fixed enums or strictly ASCII identifiers.
     if json {
-        let steps = steps.iter().map(|s| format!("\"{s}\"")).collect::<Vec<_>>().join(",");
+        let steps = steps
+            .iter()
+            .map(|s| format!("\"{s}\""))
+            .collect::<Vec<_>>()
+            .join(",");
         format!("{{\"version\":1,\"action\":\"{action}\",\"status\":\"planned\",\"connected\":false,\"namespace\":\"{}\",\"interface\":\"{}\",\"steps\":[{steps}],\"changes_applied\":false}}\n", id.namespace(), id.interface())
     } else {
         format!("DRY RUN ONLY: {action}; no changes made\nnamespace={} interface={}\nsteps={}\nNot connected; live helper unavailable.\n", id.namespace(), id.interface(), steps.join(", "))
@@ -189,7 +286,11 @@ pub trait Runner {
     fn rollback(&mut self, attempted: &[Step]) -> Result<(), &'static str>;
 }
 
-pub fn simulate_lifecycle(plan: &Plan, runner: &mut impl Runner, mut interrupted: impl FnMut() -> bool) -> Result<(), &'static str> {
+pub fn simulate_lifecycle(
+    plan: &Plan,
+    runner: &mut impl Runner,
+    mut interrupted: impl FnMut() -> bool,
+) -> Result<(), &'static str> {
     let mut attempted = Vec::new();
     for step in &plan.steps {
         if interrupted() {
@@ -218,24 +319,43 @@ mod tests {
     }
     #[test]
     fn validates_and_redacts_configuration() {
-        let plan = Plan::connect(Identity::parse("qa").unwrap(), parse_config(&fixture()).unwrap());
+        let plan = Plan::connect(
+            Identity::parse("qa").unwrap(),
+            parse_config(&fixture()).unwrap(),
+        );
         let json = plan.render(true);
         assert!(json.contains("\"connected\":false"));
         assert!(json.contains("rr-qa"));
         assert!(!json.contains(KEY));
         assert!(!json.contains("192.0.2.1"));
-        for field in ["PreUp=touch /tmp/x", "PostUp=ip route flush table main", "DNS=8.8.8.8", "Table=main", "SaveConfig=true"] {
-            assert!(parse_config(&fixture().replace("[Peer]", &format!("{field}\n[Peer]"))).is_err());
+        for field in [
+            "PreUp=touch /tmp/x",
+            "PostUp=ip route flush table main",
+            "DNS=8.8.8.8",
+            "Table=main",
+            "SaveConfig=true",
+        ] {
+            assert!(
+                parse_config(&fixture().replace("[Peer]", &format!("{field}\n[Peer]"))).is_err()
+            );
         }
         assert!(parse_config(&fixture().replace("192.0.2.1", "example.com")).is_err());
         assert!(Identity::parse("../escape").is_err());
         assert!(Identity::parse("a;rm").is_err());
     }
-    struct Mock { calls: Vec<Step>, rollback: Vec<Step>, fail: Option<Step> }
+    struct Mock {
+        calls: Vec<Step>,
+        rollback: Vec<Step>,
+        fail: Option<Step>,
+    }
     impl Runner for Mock {
         fn apply(&mut self, step: Step) -> Result<(), &'static str> {
             self.calls.push(step);
-            if self.fail == Some(step) { Err("injected") } else { Ok(()) }
+            if self.fail == Some(step) {
+                Err("injected")
+            } else {
+                Ok(())
+            }
         }
         fn rollback(&mut self, attempted: &[Step]) -> Result<(), &'static str> {
             self.rollback = attempted.iter().rev().copied().collect();
@@ -244,16 +364,38 @@ mod tests {
     }
     #[test]
     fn mock_lifecycle_failure_and_interruption() {
-        let plan = Plan::connect(Identity::parse("qa").unwrap(), parse_config(&fixture()).unwrap());
-        let mut mock = Mock { calls: vec![], rollback: vec![], fail: Some(Step::MoveLinkIntoNamespace) };
+        let plan = Plan::connect(
+            Identity::parse("qa").unwrap(),
+            parse_config(&fixture()).unwrap(),
+        );
+        let mut mock = Mock {
+            calls: vec![],
+            rollback: vec![],
+            fail: Some(Step::MoveLinkIntoNamespace),
+        };
         assert!(simulate_lifecycle(&plan, &mut mock, || false).is_err());
         assert_eq!(mock.rollback.first(), Some(&Step::MoveLinkIntoNamespace));
         assert_eq!(mock.rollback.last(), Some(&Step::ReserveOwnedIdentity));
-        let mut mock = Mock { calls: vec![], rollback: vec![], fail: None };
+        let mut mock = Mock {
+            calls: vec![],
+            rollback: vec![],
+            fail: None,
+        };
         let mut checks = 0;
-        assert!(simulate_lifecycle(&plan, &mut mock, || { checks += 1; checks == 3 }).is_err());
-        assert_eq!(mock.rollback, vec![Step::CreateNamespace, Step::ReserveOwnedIdentity]);
-        let mut mock = Mock { calls: vec![], rollback: vec![], fail: None };
+        assert!(simulate_lifecycle(&plan, &mut mock, || {
+            checks += 1;
+            checks == 3
+        })
+        .is_err());
+        assert_eq!(
+            mock.rollback,
+            vec![Step::CreateNamespace, Step::ReserveOwnedIdentity]
+        );
+        let mut mock = Mock {
+            calls: vec![],
+            rollback: vec![],
+            fail: None,
+        };
         assert!(simulate_lifecycle(&plan, &mut mock, || false).is_ok());
         assert_eq!(mock.calls.last(), Some(&Step::MarkReady));
         assert!(mock.rollback.is_empty());
