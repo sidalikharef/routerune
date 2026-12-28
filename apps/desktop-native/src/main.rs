@@ -1,4 +1,5 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+mod ping_ui;
 mod relay_ui;
 mod tunnel_ui;
 use eframe::egui::{self, Color32, RichText, ViewportCommand};
@@ -53,6 +54,7 @@ struct App {
     relay_id: String,
     relay_ui: relay_ui::RelayUi,
     tunnel_ui: tunnel_ui::TunnelUi,
+    ping_ui: ping_ui::PingUi,
     config: String,
     helper: PathBuf,
     release_origin: Option<String>,
@@ -124,6 +126,7 @@ impl App {
             relay_id: String::new(),
             relay_ui: relay_ui::RelayUi::default(),
             tunnel_ui: tunnel_ui::TunnelUi::default(),
+            ping_ui: ping_ui::PingUi::default(),
             config: String::new(),
             helper: std::env::var_os("ROUTERUNE_HELPER")
                 .map(PathBuf::from)
@@ -168,6 +171,9 @@ impl App {
     }
     fn connect(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         self.tunnel_ui.render(ui, ctx);
+        ui.collapsing("Game ping comparison (LoL / CS2)", |ui| {
+            self.ping_ui.render(ui)
+        });
         ui.collapsing("Optional game route planning (dry run only)", |ui| {
             self.preview_route(ui, ctx)
         });
