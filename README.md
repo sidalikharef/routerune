@@ -2,7 +2,7 @@
 <h1 align="center">RouteRune</h1>
 <p align="center"><strong>Free, open-source route measurement. Build your own gaming network.</strong></p>
 
-RouteRune is a Rust-first Linux and Windows project exploring responsive, user-owned gaming routes. It is an independent project, not an affiliate or clone of ExitLag. No paid subscription, account, login, ads, telemetry, or required cloud service. This development preview includes native desktop builds, route selection and experimental connection planning. It **does not** yet demonstrate game-traffic redirection, improved ping, a validated production VPN or hosted relay infrastructure.
+RouteRune is a Rust-first Linux and Windows project exploring responsive, user-owned gaming routes. It is an independent project, not an affiliate or clone of ExitLag. No paid subscription, account, login, ads, telemetry, or required cloud service. This development preview includes native desktop builds, route selection, a Linux NetworkManager personal WireGuard activation path and experimental game connection planning. It **does not** yet demonstrate game-traffic redirection, improved ping, a validated production VPN or hosted relay infrastructure.
 
 ## Current capabilities (development preview)
 
@@ -11,7 +11,7 @@ RouteRune is a Rust-first Linux and Windows project exploring responsive, user-o
 - A numeric loopback control detects local measurement-service failure; an unhealthy control prevents recommendations. This is not a direct-to-game-server baseline.
 - Only RFC1918 or IPv6 ULA relay IPs, no DNS/public endpoints. Linux routing and interface type are verified before and after probing; unsupported or unhealthy candidates are excluded.
 - A transparent heuristic ranks eligible relay endpoints: median ms + 2 × jitter ms + 4 × failed connection percentage; more than 25% failures or insufficient jitter samples disqualify a route. Lower score is better for this measurement, not proof of game performance.
-- No changes to WireGuard, routes, firewall, namespaces, DNS, game process or egress. No privileges needed to run the CLI; configured tunnels and local probe listeners are the operator's responsibility.
+- The measurement CLI makes no changes to WireGuard, routes, firewall, namespaces, DNS, game process or egress. No privileges needed to run the CLI; configured tunnels and local probe listeners are the operator's responsibility.
 
 ## Native desktop preview (Linux and Windows)
 
@@ -19,12 +19,12 @@ The [desktop app](apps/desktop-native/) uses native Rust egui/eframe, not a WebV
 
 ```sh
 cd apps/desktop-native
-cargo +stable test --locked --no-default-features
-cargo +stable build --locked --release
-cargo +stable run --locked --release
+cargo test --locked --no-default-features
+cargo build --locked --release
+cargo run --locked --release
 ```
 
-On Linux, use `--no-default-features --features gui` to test the window without tray libraries if needed. Default builds include the native tray. The desktop never represents a dry-run as connected. Windows live networking is disabled pending VM validation.
+On Linux, use `--no-default-features --features gui` to test the window without tray libraries if needed. Default builds include the native tray. Rustup users can add `+stable` after `cargo`; distro Cargo (e.g. Fedora) must omit it. The desktop never represents a dry-run as connected. Linux has a separate personal VPN Connect/Disconnect path through an existing, authorized NetworkManager WireGuard profile; see [first-time Fedora setup](apps/desktop-native/#fedora-first-connection-proton-or-your-own-relay). It may route all device traffic; game-only routing and game latency improvement remain unverified. Windows live networking is disabled pending VM validation.
 
 ## Start (Rust CLI)
 

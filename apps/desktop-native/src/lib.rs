@@ -1,3 +1,4 @@
+pub mod nm_tunnel;
 pub mod relay_workspace;
 use serde::Deserialize;
 use std::{
