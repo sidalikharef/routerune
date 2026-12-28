@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-use routerune::connection::{apply_connect, apply_disconnect, disconnect_plan, read_config, Identity, Plan};
+use routerune::connection::{
+    apply_connect, apply_disconnect, disconnect_plan, read_config, Identity, Plan,
+};
 use routerune::{probe_loopback, probe_relay, Metrics, Relay, MAX_RELAYS};
 use std::{collections::HashSet, net::SocketAddr, process::ExitCode, time::Duration};
 
@@ -53,7 +55,9 @@ fn connection_command(
             _ => return Err("unknown or duplicate connection option".into()),
         }
     }
-    if dry_seen && apply { return Err("choose either --dry-run or --apply".into()); }
+    if dry_seen && apply {
+        return Err("choose either --dry-run or --apply".into());
+    }
     let id = id.ok_or("connection id required")?;
     if action == "connect" {
         let path = config.ok_or("operator configuration required")?;
