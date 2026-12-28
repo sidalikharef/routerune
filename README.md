@@ -1,10 +1,11 @@
 <p align="center"><img src="assets/logo.svg" width="180" alt="RouteRune logo"></p>
 <h1 align="center">RouteRune</h1>
 <p align="center"><strong>Free, open-source route measurement. Build your own gaming network.</strong></p>
+<p align="center"><strong>In development · No released binaries or hosted relays yet</strong> · <a href="https://discord.gg/av6QbXYv9">Join the RouteRune Discord</a></p>
 
 RouteRune is a Rust-first, Linux-first project exploring responsive, user-owned gaming routes. It is an independent project, not an affiliate or clone of ExitLag. No paid subscription, account, login, ads, telemetry, or required cloud service. The initial implementation measures routes; it **does not** yet redirect game traffic, reduce your game ping, create a VPN, or offer public relay infrastructure.
 
-## Current capabilities (development preview)
+## Current capabilities on `main` (development preview)
 
 - A native Rust CLI measures bounded TCP connection latency to user-controlled, already configured private WireGuard peers.
 - Reports median latency, median adjacent-sample jitter, and connection-failure percentage. These are TCP handshake indicators, **not** UDP packet loss or actual gameplay RTT.
@@ -51,14 +52,41 @@ The addresses/interface names are examples, not discoverable RouteRune relays. C
 
 Do not use this tool with someone else's systems without authorization. For game optimization, identical real game destinations, verified path/egress and repeat measurement are needed; comparing separate relay endpoints cannot establish improvement.
 
-## Planned architecture
+## Active development
 
-Rust core and safe Linux route planner first, followed by a Tauri desktop interface. The separate optional [Go release-mail service](backend/release-mail/) is implemented as a development preview; it is not deployed or required by the CLI. Per-game routing, explicit opt-in connection, stable egress, encrypted tunnel management, and optional redundant paths require substantial work and testing. See [architecture](docs/architecture.md), [roadmap](docs/roadmap.md), [security](SECURITY.md), [release process](docs/release.md).
+The default branch contains the original Linux route-measurement CLI and optional [Go release-mail service](backend/release-mail/). The mail service is implemented as a development preview; it is not deployed or required by the CLI.
+
+The separate [`develop` branch](https://github.com/sidalikharef/routerune/tree/develop) includes experimental work on a native Rust desktop UI for Linux and Windows, private relay tooling, personal VPN controls with authorized existing WireGuard profiles/services and game-route planning. These are development snapshots, not features released on `main`; they do not demonstrate game-traffic redirection, a production VPN, hosted relays or improved gameplay RTT. See the [development README](https://github.com/sidalikharef/routerune/blob/develop/README.md) for scope, limitations and test instructions. No release date is promised.
+
+See [architecture](docs/architecture.md), [development roadmap](https://github.com/sidalikharef/routerune/blob/develop/docs/roadmap.md), [security](SECURITY.md) and [release process](docs/release.md).
 
 ## Contribute
 
 This repository is early enough for foundational contributions. Start with [contributing](CONTRIBUTING.md), [code of conduct](CODE_OF_CONDUCT.md), open an issue, and submit an isolated PR with tests. Bug reports should be reproducible without production endpoints, private keys, account information, game traffic captures, or personal data. We welcome route-measurement improvements, Linux networking test fixtures, UI accessibility, packaging, docs and translations.
-Early contributor issues: [routing helper #1](https://github.com/sidalikharef/routerune/issues/1), [benchmark #2](https://github.com/sidalikharef/routerune/issues/2), [Tauri UI #3](https://github.com/sidalikharef/routerune/issues/3).
+Early contributor issues: [routing helper #1](https://github.com/sidalikharef/routerune/issues/1), [benchmark #2](https://github.com/sidalikharef/routerune/issues/2), [desktop UI #3](https://github.com/sidalikharef/routerune/issues/3).
+
+## Founder & contact
+
+<table>
+<tr>
+<td width="150" align="center" valign="top">
+<a href="https://github.com/sidalikharef"><img src="https://sidalikharef.cc/images/profile/sid-ali-kharef1.png" width="132" alt="Sid-Ali Kharef"></a>
+</td>
+<td valign="top">
+<strong><a href="https://sidalikharef.cc">Sid-Ali Kharef</a></strong><br>
+Founder, Project Lead &amp; Core Maintainer of RouteRune.<br><br>
+<strong>Portfolio:</strong> <a href="https://sidalikharef.cc">sidalikharef.cc</a><br>
+<strong>GitHub:</strong> <a href="https://github.com/sidalikharef">@sidalikharef</a><br>
+<strong>LinkedIn:</strong> <a href="https://www.linkedin.com/in/sid-ali-kharef-b5195419b/">Sid-Ali Kharef</a><br>
+<strong>Contact:</strong> <a href="mailto:sidalikharef@gmail.com">sidalikharef@gmail.com</a><br>
+<strong>Community:</strong> <a href="https://discord.gg/av6QbXYv9">RouteRune Discord</a>
+</td>
+</tr>
+</table>
+
+RouteRune is an independent open-source project in active development. Join the community to share feedback, discuss development and contribute. A community invitation is not access to a hosted relay network. If the Discord invite expires, request a refreshed link through [GitHub Issues](https://github.com/sidalikharef/routerune/issues). An in-app Contact tab exists on the separate development branch.
+
+Report vulnerabilities privately through [GitHub Security](https://github.com/sidalikharef/routerune/security) as described in [SECURITY.md](SECURITY.md). Do not share private keys, raw personal network details or credentials in Discord or public issues.
 
 ## Privacy and licensing
 
