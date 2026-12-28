@@ -53,9 +53,12 @@ function Get-WgPublicKey($key) {
   $psi.RedirectStandardOutput = $true
   $psi.CreateNoWindow = $true
   $p = [System.Diagnostics.Process]::Start($psi)
-  # PowerShell native pipelines append CRLF; wg requires a single LF.
-  $p.StandardInput.Write($key + "`n")
-  $p.StandardInput.Close()
+  # Supply the exact 44 ASCII bytes and EOF; no console encoding, BOM or newline conversion.
+  if ($key -notmatch "^[A-Za-z0-9+/]{43}=$") { throw "Invalid synthetic private-key length or format" }
+  $bytes = [System.Text.Encoding]::ASCII.GetBytes($key)
+  $p.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
+  $p.StandardInput.BaseStream.Flush()
+  $p.StandardInput.BaseStream.Close()
   $value = $p.StandardOutput.ReadToEnd().Trim()
   if (-not $p.WaitForExit(5000) -or $p.ExitCode -ne 0) { throw 'Fixture public-key derivation failed' }
   return $value
