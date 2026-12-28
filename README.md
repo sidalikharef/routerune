@@ -64,6 +64,8 @@ The addresses/interface names are examples, not discoverable RouteRune relays. C
 
 Do not use this tool with someone else's systems without authorization. For game optimization, identical real game destinations, verified path/egress and repeat measurement are needed; comparing separate relay endpoints cannot establish improvement.
 
+The operator-only Linux `benchmark-owned` command compares TCP connection times to the **same separately authorized owned test destination**, with direct → relay → direct rounds and a conservative direct fallback. See the [matched benchmark guide](docs/relay-deployment/README.md#matched-owned-target-tcp-benchmark-linux-operator-preview). It is not a gameplay RTT measurement and makes no routing changes.
+
 ## Connection planning (dry-run)
 
 `routerune connect --id mygame --config ./operator.conf --json` and `routerune disconnect --id mygame --json` produce validated, machine-readable plans only. Default builds cannot establish a tunnel; `--apply` fails closed. An experimental, explicitly feature-gated x86-64 Linux root helper exists for isolated namespace provisioning, but remains unvalidated with real WireGuard and must not be treated as release-ready or a game connection. See [connection planner and UI contract](docs/connection-planner.md).
