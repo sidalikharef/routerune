@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
+use routerune::connection::{disconnect_plan, read_config, Identity, Plan};
 use routerune::{probe_loopback, probe_relay, Metrics, Relay, MAX_RELAYS};
 use std::{collections::HashSet, net::SocketAddr, process::ExitCode, time::Duration};
 
 const HELP: &str = "RouteRune 0.1.0 — local route measurement (does not alter system routing)
 Usage:
+  routerune connect --id ID --config FILE [--dry-run] [--json]
+  routerune disconnect --id ID [--dry-run] [--json]
   routerune measure --baseline 127.0.0.1:PORT [--relay NAME@WG_INTERFACE@PRIVATE_IP:PORT]...
                     [--count 2..8] [--timeout-ms 50..1500]
 Baseline is a loopback control, not a gameplay RTT baseline.
 Relays must be user-controlled private WireGuard peers with a listening TCP service.
+Connect/disconnect are dry-run only; --apply fails closed.
 No relay is selected or connected automatically. No game traffic is redirected.";
 
 fn report(name: &str, metrics: &Metrics) {
@@ -29,6 +33,30 @@ fn report(name: &str, metrics: &Metrics) {
     );
 }
 
+fn connection_command(action: &str, mut args: impl Iterator<Item = String>) -> Result<bool, String> {
+    let (mut id, mut config) = (None, None);
+    let (mut dry_seen, mut json) = (false, false);
+    while let Some(flag) = args.next() {
+        match flag.as_str() {
+            "--id" if id.is_none() => id = Some(Identity::parse(&args.next().ok_or("missing id")?)?),
+            "--config" if action == "connect" && config.is_none() => config = Some(args.next().ok_or("missing config path")?),
+            "--dry-run" if !dry_seen => dry_seen = true,
+            "--json" if !json => json = true,
+            "--apply" => return Err("privileged connection helper unavailable; no changes made".into()),
+            _ => return Err("unknown or duplicate connection option".into()),
+        }
+    }
+    let id = id.ok_or("connection id required")?;
+    if action == "connect" {
+        let path = config.ok_or("operator configuration required")?;
+        let config = read_config(std::path::Path::new(&path))?;
+        print!("{}", Plan::connect(id, config).render(json));
+    } else {
+        print!("{}", disconnect_plan(&id, json));
+    }
+    Ok(true)
+}
+
 fn run() -> Result<bool, String> {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
@@ -40,6 +68,7 @@ fn run() -> Result<bool, String> {
             println!("routerune {}", env!("CARGO_PKG_VERSION"));
             return Ok(true);
         }
+        Some(action @ ("connect" | "disconnect")) => return connection_command(action, args),
         Some("measure") => {}
         _ => return Err("unknown command; use --help".into()),
     }
