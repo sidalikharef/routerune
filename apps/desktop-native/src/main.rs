@@ -143,7 +143,11 @@ impl App {
         }
     }
     fn run_preview(&mut self, ctx: &egui::Context, action: Action) {
-        if self.busy || !cfg!(target_os = "linux") || (action == Action::Connect && !self.relay_ui.can_preview_connect()) || (action == Action::Disconnect && !self.relay_ui.can_preview_disconnect()) {
+        if self.busy
+            || !cfg!(target_os = "linux")
+            || (action == Action::Connect && !self.relay_ui.can_preview_connect())
+            || (action == Action::Disconnect && !self.relay_ui.can_preview_disconnect())
+        {
             return;
         }
         let helper = self.helper.clone();
@@ -174,7 +178,13 @@ impl App {
                     .color(MUTED),
             );
         });
-        if self.relay_ui.render(ui,&mut self.relay_id,&mut self.config,self.busy) {self.result=None;self.notice.clear();}
+        if self
+            .relay_ui
+            .render(ui, &mut self.relay_id, &mut self.config, self.busy)
+        {
+            self.result = None;
+            self.notice.clear();
+        }
         if !cfg!(target_os = "linux") {
             ui.label(RichText::new("Windows tunnel integration is not implemented. Route evidence and planned pin are local only.").color(MUTED));
             return;
@@ -191,7 +201,10 @@ impl App {
                 self.run_preview(ctx, Action::Connect)
             }
             if ui
-                .add_enabled(valid && self.relay_ui.can_preview_disconnect() && !self.busy, egui::Button::new("Preview disconnect"))
+                .add_enabled(
+                    valid && self.relay_ui.can_preview_disconnect() && !self.busy,
+                    egui::Button::new("Preview disconnect"),
+                )
                 .clicked()
             {
                 self.run_preview(ctx, Action::Disconnect)

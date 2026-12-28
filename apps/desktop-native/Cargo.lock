@@ -2548,6 +2548,7 @@ dependencies = [
  "eframe",
  "gtk",
  "resvg",
+ "routerune-route-directory",
  "serde",
  "serde_json",
  "tray-icon",
@@ -2555,6 +2556,10 @@ dependencies = [
  "url",
  "wait-timeout",
 ]
+
+[[package]]
+name = "routerune-route-directory"
+version = "0.1.0"
 
 [[package]]
 name = "roxmltree"

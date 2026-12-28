@@ -1,40 +1,111 @@
-use eframe::egui::{self,RichText,Color32};
-use routerune_desktop_native::relay_workspace::{self as local,ReviewRow,MeasurementRound,SessionGuard,SessionPin};
-use routerune_route_directory::{Directory,Region,Selection,Decision,DecisionReason};
-use std::{collections::HashMap,path::Path,time::{SystemTime,UNIX_EPOCH}};
-const MUTED:Color32=Color32::from_rgb(155,171,190);
-#[derive(Clone,PartialEq,Eq)]
-enum Choice{Direct,Manual,Relay(String)}
-pub struct RelayUi{
- custom:bool,custom_game:String,region:Option<Region>,choice:Choice,
- manifest_path:String,rows:Vec<ReviewRow>,directories:HashMap<String,Directory>,
- measurements_path:String,measurements_consent:bool,round:Option<MeasurementRound>,decision:Option<Decision>,
- session:SessionGuard,notice:String,config_confirmed:bool,
+use eframe::egui::{self, Color32, RichText};
+use routerune_desktop_native::relay_workspace::{
+    self as local, MeasurementRound, ReviewRow, SessionGuard, SessionPin,
+};
+use routerune_route_directory::{Decision, DecisionReason, Directory, Region, Selection};
+use std::{
+    collections::HashMap,
+    path::Path,
+    time::{SystemTime, UNIX_EPOCH},
+};
+const MUTED: Color32 = Color32::from_rgb(155, 171, 190);
+#[derive(Clone, PartialEq, Eq)]
+enum Choice {
+    Direct,
+    Manual,
+    Relay(String),
 }
-impl Default for RelayUi{
- fn default()->Self{Self{custom:false,custom_game:String::new(),region:None,choice:Choice::Direct,manifest_path:String::new(),rows:Vec::new(),directories:HashMap::new(),measurements_path:String::new(),measurements_consent:false,round:None,decision:None,session:SessionGuard::default(),notice:String::new(),config_confirmed:false}}
+pub struct RelayUi {
+    custom: bool,
+    custom_game: String,
+    region: Option<Region>,
+    choice: Choice,
+    manifest_path: String,
+    rows: Vec<ReviewRow>,
+    directories: HashMap<String, Directory>,
+    measurements_path: String,
+    measurements_consent: bool,
+    round: Option<MeasurementRound>,
+    decision: Option<Decision>,
+    session: SessionGuard,
+    notice: String,
+    config_confirmed: bool,
 }
-impl RelayUi{
- fn game(&self)->String{if self.custom{self.custom_game.clone()}else{"cs2".into()}}
- fn clear_choice(&mut self,helper_id:&mut String,config:&mut String){self.choice=Choice::Direct;helper_id.clear();config.clear();self.config_confirmed=false;}
- fn choose(&mut self,choice:Choice,helper_id:&mut String,config:&mut String){
-  if self.choice==choice{return}
-  helper_id.clear();config.clear();self.config_confirmed=false;
-  if let Choice::Relay(id)=&choice{if routerune_desktop_native::valid_relay_id(id){*helper_id=id.clone();}}
-  self.choice=choice;
- }
- fn recompute(&mut self){
-  self.decision=None;let game=self.game();
-  if let (Some(round),Some(dir))=(&self.round,self.directories.get(&game)){
-    let now=SystemTime::now().duration_since(UNIX_EPOCH).map(|x|x.as_secs()).unwrap_or(0);
-    self.decision=Some(round.decide(dir,now,self.region));
-  }
- }
- pub fn can_preview_connect(&self)->bool{self.choice!=Choice::Direct&&self.config_confirmed}
- pub fn can_preview_disconnect(&self)->bool{self.choice!=Choice::Direct}
- pub fn render(&mut self,ui:&mut egui::Ui,helper_id:&mut String,config:&mut String,busy:bool)->bool{
-  let mut changed=false;let locked=busy||self.session.active().is_some();
-  ui.add_enabled_ui(!locked,|ui|{
+impl Default for RelayUi {
+    fn default() -> Self {
+        Self {
+            custom: false,
+            custom_game: String::new(),
+            region: None,
+            choice: Choice::Direct,
+            manifest_path: String::new(),
+            rows: Vec::new(),
+            directories: HashMap::new(),
+            measurements_path: String::new(),
+            measurements_consent: false,
+            round: None,
+            decision: None,
+            session: SessionGuard::default(),
+            notice: String::new(),
+            config_confirmed: false,
+        }
+    }
+}
+impl RelayUi {
+    fn game(&self) -> String {
+        if self.custom {
+            self.custom_game.clone()
+        } else {
+            "cs2".into()
+        }
+    }
+    fn clear_choice(&mut self, helper_id: &mut String, config: &mut String) {
+        self.choice = Choice::Direct;
+        helper_id.clear();
+        config.clear();
+        self.config_confirmed = false;
+    }
+    fn choose(&mut self, choice: Choice, helper_id: &mut String, config: &mut String) {
+        if self.choice == choice {
+            return;
+        }
+        helper_id.clear();
+        config.clear();
+        self.config_confirmed = false;
+        if let Choice::Relay(id) = &choice {
+            if routerune_desktop_native::valid_relay_id(id) {
+                *helper_id = id.clone();
+            }
+        }
+        self.choice = choice;
+    }
+    fn recompute(&mut self) {
+        self.decision = None;
+        let game = self.game();
+        if let (Some(round), Some(dir)) = (&self.round, self.directories.get(&game)) {
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|x| x.as_secs())
+                .unwrap_or(0);
+            self.decision = Some(round.decide(dir, now, self.region));
+        }
+    }
+    pub fn can_preview_connect(&self) -> bool {
+        self.choice != Choice::Direct && self.config_confirmed
+    }
+    pub fn can_preview_disconnect(&self) -> bool {
+        self.choice != Choice::Direct
+    }
+    pub fn render(
+        &mut self,
+        ui: &mut egui::Ui,
+        helper_id: &mut String,
+        config: &mut String,
+        busy: bool,
+    ) -> bool {
+        let mut changed = false;
+        let locked = busy || self.session.active().is_some();
+        ui.add_enabled_ui(!locked,|ui|{
     let old_game=self.game();
     ui.horizontal(|ui|{
       egui::ComboBox::from_id_salt("game-selection").selected_text(if self.custom{"Custom game"}else{"CS2"}).show_ui(ui,|ui|{
@@ -120,12 +191,47 @@ impl RelayUi{
       if ui.add_enabled(!config.is_empty(),egui::Button::new("Use this matching local configuration")).clicked(){self.config_confirmed=Path::new(config.as_str()).is_file();self.notice=if self.config_confirmed{"Local config path selected; contents not copied or logged.".into()}else{"Choose an existing regular local configuration file.".into()};}
     }
   });
-  if let Some(pin)=self.session.active(){ui.label(format!("Session pinned: {} · {}",pin.game,pin.relay.as_deref().unwrap_or("direct")));if !busy&&ui.button("End pinned session").clicked(){self.session.unpin();self.notice="Pin released. No routing changes were made.".into();}}
-  else{
-    let can_pin=local::game_id_valid(&self.game())&&(self.choice==Choice::Direct||(self.config_confirmed&&routerune_desktop_native::valid_relay_id(helper_id)));
-    if ui.add_enabled(can_pin&&!busy,egui::Button::new("Pin planned session")).clicked(){let relay=match &self.choice{Choice::Relay(id)=>Some(id.clone()),Choice::Manual=>Some("manual operator profile".into()),Choice::Direct=>None};if self.session.pin(SessionPin{game:self.game(),region:self.region,relay,helper_id:helper_id.clone(),profile_path:config.clone()}).is_ok(){self.notice="Selection pinned for this planned session. No network route applied.".into();}}
-  }
-  if !self.notice.is_empty(){ui.label(RichText::new(&self.notice).small().color(MUTED));}
-  changed
- }
+        if let Some(pin) = self.session.active() {
+            ui.label(format!(
+                "Session pinned: {} · {}",
+                pin.game,
+                pin.relay.as_deref().unwrap_or("direct")
+            ));
+            if !busy && ui.button("End pinned session").clicked() {
+                self.session.unpin();
+                self.notice = "Pin released. No routing changes were made.".into();
+            }
+        } else {
+            let can_pin = local::game_id_valid(&self.game())
+                && (self.choice == Choice::Direct
+                    || (self.config_confirmed
+                        && routerune_desktop_native::valid_relay_id(helper_id)));
+            if ui
+                .add_enabled(can_pin && !busy, egui::Button::new("Pin planned session"))
+                .clicked()
+            {
+                let relay = match &self.choice {
+                    Choice::Relay(id) => Some(id.clone()),
+                    Choice::Manual => Some("manual operator profile".into()),
+                    Choice::Direct => None,
+                };
+                let pin = SessionPin {
+                    game: self.game(),
+                    region: self.region,
+                    relay,
+                    helper_id: helper_id.clone(),
+                    profile_path: config.clone(),
+                };
+                if self.session.pin(pin).is_ok() {
+                    self.notice =
+                        "Selection pinned for this planned session. No network route applied."
+                            .into();
+                }
+            }
+        }
+        if !self.notice.is_empty() {
+            ui.label(RichText::new(&self.notice).small().color(MUTED));
+        }
+        changed
+    }
 }
