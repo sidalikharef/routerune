@@ -11,7 +11,7 @@ Usage:
   routerune disconnect --id ID [--dry-run|--apply] [--json]
   routerune measure --baseline 127.0.0.1:PORT [--relay NAME@WG_INTERFACE@PRIVATE_IP:PORT]...
                     [--count 2..8] [--timeout-ms 50..1500]
-Baseline is a loopback control, not a gameplay RTT baseline.
+  routerune benchmark-owned --owned-target IPV4:PORT --direct-interface DEVICE\n                          --relay-interface WG_DEVICE --i-own-or-am-authorized\nBaseline is a loopback control, not a gameplay RTT baseline.
 Relays must be user-controlled private WireGuard peers with a listening TCP service.
 Connect/disconnect default to dry-run. --apply requires the experimental Linux helper build, root and explicit opt-in.
 No relay is selected or connected automatically. No game traffic is redirected.";
@@ -87,6 +87,7 @@ fn run() -> Result<bool, String> {
             return Ok(true);
         }
         Some(action @ ("connect" | "disconnect")) => return connection_command(action, args),
+        Some("benchmark-owned") => return routerune::target_benchmark::run(args),
         Some("measure") => {}
         _ => return Err("unknown command; use --help".into()),
     }

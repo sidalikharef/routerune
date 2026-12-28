@@ -244,3 +244,48 @@ kernel namespace integration, WireGuard peer admission/revocation, provider
 egress policies and Windows game-routing behavior must be validated on the
 isolated test VPS before distributing a hosted relay. No relay is deployed
 by this repository kit.
+
+### Matched owned-target TCP benchmark (Linux operator preview)
+
+The Rust CLI now supports a supervised direct → relay → direct comparison
+against a single **separately authorized** public IPv4 TCP test endpoint. Set
+up a TCP listener you own on a different Internet host from the relay, with
+access restricted to the test client's direct and relay egress addresses.
+Add only that exact destination IPv4 and TCP port to the relay operator's
+allowlist and the test peer's AllowedIPs. Do not use a public game endpoint,
+an arbitrary public server, or a relay's private probe as the test target.
+
+After obtaining permission, review the exact direct interface and dedicated
+WireGuard interface. From the repository root on Fedora, with the tunnel
+initially disconnected:
+
+    cargo run --locked --release -- benchmark-owned \
+        --owned-target YOUR_OWN_PUBLIC_IPV4:YOUR_TEST_TCP_PORT \
+        --direct-interface YOUR_DIRECT_ETHERNET_OR_WIFI_DEVICE \
+        --relay-interface YOUR_DEDICATED_WIREGUARD_INTERFACE \
+        --i-own-or-am-authorized
+
+Replace placeholders with actual values; the command refuses invalid and
+special-use addresses. Follow the three terminal prompts, toggling the test
+relay manually in RouteRune/NetworkManager between rounds only. The CLI
+checks the kernel's route and interface kind immediately before and after
+each of ten TCP connect attempts. Any path mismatch aborts. It never
+activates/deactivates a profile itself or opens a raw socket, and requires
+no root. If interrupted or aborted, manually disconnect the dedicated
+profile and confirm your original route.
+
+The report uses TCP connection median, p95, adjacent successful-sample
+jitter, and connection success counts. Direct is the conservative fallback:
+loss/failure, drifting baseline, worse tail/jitter, or a gain below 5 ms
+precludes recommendation. Even a positive sample calls only for repeating
+the test. This cannot prove identical end-to-end hops, gameplay RTT,
+game-specific routing, UDP loss, or the user's actual Riot server route.
+Do not feed these synthetic TCP results into the game's target-RTT importer.
+
+The real Fedora owner test on a Norway free VPN displayed 80 ms direct vs
+170 ms tunneled in a browser EU West check (owner also observed 110–145 ms
+tunneled). That is a negative route result, not a measurement of the
+authorized target above. A first-party relay near Marseille/Paris or
+Frankfurt is a hypothesis to evaluate, not a promised gain. Start with one
+small hourly billed, public IPv4 Linux VPS, UDP support and transfer limits;
+test before buying multiple regions or making any production deployment.
