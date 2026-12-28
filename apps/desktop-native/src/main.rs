@@ -1,4 +1,5 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+mod relay_ui;
 use eframe::egui::{self, Color32, RichText, ViewportCommand};
 use routerune_desktop_native::{Action, Plan};
 use std::{
@@ -49,6 +50,7 @@ fn logo_rgba() -> Option<Vec<u8>> {
 struct App {
     tab: Tab,
     relay_id: String,
+    relay_ui: relay_ui::RelayUi,
     config: String,
     helper: PathBuf,
     release_origin: Option<String>,
@@ -118,6 +120,7 @@ impl App {
         Self {
             tab: Tab::Connect,
             relay_id: String::new(),
+            relay_ui: relay_ui::RelayUi::default(),
             config: String::new(),
             helper: std::env::var_os("ROUTERUNE_HELPER")
                 .map(PathBuf::from)
@@ -140,7 +143,11 @@ impl App {
         }
     }
     fn run_preview(&mut self, ctx: &egui::Context, action: Action) {
-        if self.busy || !cfg!(target_os = "linux") {
+        if self.busy
+            || !cfg!(target_os = "linux")
+            || (action == Action::Connect && !self.relay_ui.can_preview_connect())
+            || (action == Action::Disconnect && !self.relay_ui.can_preview_disconnect())
+        {
             return;
         }
         let helper = self.helper.clone();
@@ -171,19 +178,22 @@ impl App {
                     .color(MUTED),
             );
         });
+        if self
+            .relay_ui
+            .render(ui, &mut self.relay_id, &mut self.config, self.busy)
+        {
+            self.result = None;
+            self.notice.clear();
+        }
         if !cfg!(target_os = "linux") {
-            ui.label(RichText::new("Windows tunnel integration is not implemented. Connection controls are unavailable.").color(MUTED));
+            ui.label(RichText::new("Windows tunnel integration is not implemented. Route evidence and planned pin are local only.").color(MUTED));
             return;
         }
-        ui.label("Relay profile ID (operator-provided)");
-        ui.text_edit_singleline(&mut self.relay_id);
-        ui.label("Operator WireGuard configuration file");
-        ui.add(egui::TextEdit::singleline(&mut self.config).hint_text("/path/to/profile.conf"));
         let valid = routerune_desktop_native::valid_relay_id(&self.relay_id);
         ui.horizontal_wrapped(|ui| {
             if ui
                 .add_enabled(
-                    valid && !self.config.is_empty() && !self.busy,
+                    valid && self.relay_ui.can_preview_connect() && !self.busy,
                     egui::Button::new("Preview connect"),
                 )
                 .clicked()
@@ -191,7 +201,10 @@ impl App {
                 self.run_preview(ctx, Action::Connect)
             }
             if ui
-                .add_enabled(valid && !self.busy, egui::Button::new("Preview disconnect"))
+                .add_enabled(
+                    valid && self.relay_ui.can_preview_disconnect() && !self.busy,
+                    egui::Button::new("Preview disconnect"),
+                )
                 .clicked()
             {
                 self.run_preview(ctx, Action::Disconnect)
