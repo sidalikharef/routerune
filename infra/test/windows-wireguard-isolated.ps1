@@ -40,8 +40,24 @@ PersistentKeepalive = 1
   Write-Host 'Setting manual startup'
   & sc.exe config $svc start= demand
   if($LASTEXITCODE -ne 0) { throw 'Manual startup configuration failed' }
-  & sc.exe stop $svc | Out-Null
-  (Get-Service -Name $svc).WaitForStatus('Stopped',[TimeSpan]::FromSeconds(30))
+  Write-Host 'Waiting for the official service to finish startup'
+  try {
+    (Get-Service -Name $svc).WaitForStatus('Running',[TimeSpan]::FromSeconds(60))
+  }
+  catch {
+    & sc.exe queryex $svc
+    throw
+  }
+  Write-Host 'Official service running; stopping for the RouteRune start test'
+  & sc.exe stop $svc
+  if ($LASTEXITCODE -ne 0) { & sc.exe queryex $svc; throw 'Fixture service stop request failed' }
+  try {
+    (Get-Service -Name $svc).WaitForStatus('Stopped',[TimeSpan]::FromSeconds(60))
+  }
+  catch {
+    & sc.exe queryex $svc
+    throw
+  }
   Write-Host 'Dedicated service is stopped'
 }
 function New-FixtureKeyPair($name) {
