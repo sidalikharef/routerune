@@ -1,0 +1,573 @@
+use eframe::egui::{self, Color32, RichText};
+#[cfg(not(target_os = "windows"))]
+use routerune_desktop_native::nm_tunnel as tunnel;
+use routerune_desktop_native::nm_tunnel::{Discovery, Outcome, State};
+use routerune_desktop_native::tunnel_status::{
+    can_connect, needs_explicit_recovery, Operation, Proof,
+};
+#[cfg(target_os = "windows")]
+use routerune_desktop_native::win_tunnel as tunnel;
+use std::{
+    sync::mpsc::{self, Receiver, Sender},
+    thread,
+    time::{Duration, Instant},
+};
+
+use crate::{ACCENT_LOW, CARD, MINT, MUTED, PAPER, WARN};
+
+enum Event {
+    Discovery(Result<Discovery, String>),
+    Operation(Outcome, Operation),
+}
+
+pub struct TunnelUi {
+    discovery: Option<Discovery>,
+    initial_scan_started: bool,
+    chosen: Option<String>,
+    owned: Option<String>,
+    state: State,
+    consent: bool,
+    probe: bool,
+    busy: bool,
+    operation: Option<Operation>,
+    notice: String,
+    last_check: Instant,
+    proof: Option<Proof>,
+    tx: Sender<Event>,
+    rx: Receiver<Event>,
+}
+impl Default for TunnelUi {
+    fn default() -> Self {
+        let (tx, rx) = mpsc::channel();
+        Self {
+            discovery: None,
+            initial_scan_started: false,
+            chosen: None,
+            owned: None,
+            state: State::Disconnected,
+            consent: false,
+            probe: false,
+            busy: false,
+            operation: None,
+            notice: String::new(),
+            last_check: Instant::now(),
+            proof: None,
+            tx,
+            rx,
+        }
+    }
+}
+impl TunnelUi {
+    pub fn blocks_quit(&self) -> bool {
+        self.owned.is_some()
+    }
+
+    pub fn quit_notice(&mut self) {
+        self.notice = "Disconnect the active or uncertain RouteRune profile before quitting. Use system network settings if needed.".into();
+    }
+
+    fn refresh(&mut self, ctx: &egui::Context) {
+        if self.busy || self.owned.is_some() {
+            return;
+        }
+        self.initial_scan_started = true;
+        self.busy = true;
+        self.discovery = None;
+        self.consent = false;
+        self.probe = false;
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        thread::spawn(move || {
+            let _ = tx.send(Event::Discovery(tunnel::discover()));
+            ctx.request_repaint();
+        });
+    }
+
+    fn can_connect(&self) -> bool {
+        can_connect(
+            self.discovery.as_ref(),
+            self.chosen.as_deref(),
+            self.consent,
+            self.busy,
+            self.owned.is_some(),
+        )
+    }
+
+    fn start(&mut self, ctx: &egui::Context, action: Operation) {
+        if self.busy {
+            return;
+        }
+        let id = if action == Operation::Connect {
+            if !self.can_connect() {
+                return;
+            }
+            let Some(id) = self.chosen.clone() else {
+                return;
+            };
+            self.owned = Some(id.clone());
+            self.proof = None;
+            id
+        } else {
+            let Some(id) = self.owned.clone() else {
+                return;
+            };
+            id
+        };
+        self.busy = true;
+        self.operation = Some(action);
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        let probe = self.probe;
+        if action != Operation::Poll {
+            self.notice = match action {
+                Operation::Connect => "Activating your selected profile…",
+                Operation::Disconnect => "Confirming deactivation…",
+                Operation::Verify if cfg!(target_os = "windows") => "Checking kernel handshake…",
+                Operation::Verify => "Checking bound IPv4 HTTPS…",
+                Operation::Poll => unreachable!(),
+            }
+            .into();
+            self.proof = None;
+        }
+        thread::spawn(move || {
+            let result = match action {
+                Operation::Connect => tunnel::connect(&id, probe),
+                Operation::Disconnect => tunnel::disconnect(&id),
+                Operation::Verify => tunnel::verify(&id),
+                Operation::Poll => tunnel::status(&id),
+            };
+            let _ = tx.send(Event::Operation(result, action));
+            ctx.request_repaint();
+        });
+    }
+
+    fn profile_label(&self, id: &str) -> String {
+        self.discovery
+            .as_ref()
+            .and_then(|d| d.profiles.iter().find(|p| p.uuid == id))
+            .map(|p| p.name.clone())
+            .unwrap_or_else(|| "Selected profile".into())
+    }
+
+    pub fn tick(&mut self, ctx: &egui::Context) {
+        if cfg!(any(target_os = "linux", target_os = "windows")) && !self.initial_scan_started {
+            // Read-only discovery on launch, not a connection or network probe.
+            self.refresh(ctx);
+        }
+        while let Ok(event) = self.rx.try_recv() {
+            self.busy = false;
+            self.operation = None;
+            match event {
+                Event::Discovery(Ok(discovery)) => {
+                    self.chosen = self
+                        .chosen
+                        .take()
+                        .filter(|id| discovery.profiles.iter().any(|p| &p.uuid == id));
+                    if self.chosen.is_none() && discovery.profiles.len() == 1 {
+                        self.chosen = Some(discovery.profiles[0].uuid.clone());
+                    }
+                    if self.notice.is_empty() || self.notice == "Scanning local profiles…" {
+                        self.notice = if discovery.conflicting_tunnel {
+                            "Another tunnel is active or transitioning. RouteRune will not take it over.".into()
+                        } else if discovery.profiles.is_empty() {
+                            "No eligible local WireGuard profile is configured.".into()
+                        } else {
+                            "Choose your own dedicated profile and confirm routing scope.".into()
+                        };
+                    }
+                    self.discovery = Some(discovery);
+                }
+                Event::Discovery(Err(e)) => {
+                    self.discovery = None;
+                    self.chosen = None;
+                    self.consent = false;
+                    self.probe = false;
+                    self.notice = format!("Local profile inspection unavailable. {e}");
+                }
+                Event::Operation(result, action) => {
+                    self.last_check = Instant::now();
+                    if needs_explicit_recovery(&self.state, &result.state, action) {
+                        self.notice = "System reports inactive. Click Disconnect to confirm recovery before continuing.".into();
+                        continue;
+                    }
+                    match &result.state {
+                        State::Disconnected => {
+                            self.owned = None;
+                            self.proof = None;
+                            self.consent = false;
+                            self.probe = false;
+                        }
+                        State::TrafficVerified(dev) | State::HandshakeVerified(dev) => {
+                            self.proof = Some(Proof {
+                                interface: dev.clone(),
+                                at: Instant::now(),
+                                handshake: matches!(&result.state, State::HandshakeVerified(_)),
+                            });
+                        }
+                        State::Active(dev) => {
+                            if self.proof.as_ref().is_some_and(|p| p.interface != *dev) {
+                                self.proof = None;
+                            }
+                        }
+                        State::Unknown => self.proof = None,
+                    }
+                    if action != Operation::Poll
+                        || !matches!(&result.state, State::Active(_))
+                        || matches!(&self.state, State::Unknown)
+                    {
+                        self.notice = result.message;
+                    }
+                    self.state = result.state;
+                    if self.owned.is_none() {
+                        // Recheck the current inventory after a failed or
+                        // ended session. Do not reuse stale preflight evidence.
+                        self.refresh(ctx);
+                    }
+                }
+            }
+        }
+        if self.owned.is_some() {
+            let cadence = Duration::from_secs(if cfg!(target_os = "windows") { 15 } else { 5 });
+            if !self.busy && self.last_check.elapsed() >= cadence {
+                self.start(ctx, Operation::Poll);
+            }
+            ctx.request_repaint_after(cadence);
+        }
+    }
+
+    pub fn render(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        if !cfg!(any(target_os = "linux", target_os = "windows")) {
+            ui.label("Live connection is unavailable on this platform.");
+            return;
+        }
+        let (status, color) = match self.operation {
+            Some(Operation::Connect) => ("ACTIVATING", MINT),
+            Some(Operation::Disconnect) => ("DISCONNECTING", MINT),
+            Some(Operation::Verify) => ("VERIFYING", MINT),
+            Some(Operation::Poll) if self.owned.is_some() => ("CHECKING PROFILE", MUTED),
+            _ if self.owned.is_some() => match self.state {
+                State::Disconnected => ("ACTIVATION PENDING", WARN),
+                State::Active(_) | State::TrafficVerified(_) | State::HandshakeVerified(_) => {
+                    ("PROFILE ACTIVE", MINT)
+                }
+                State::Unknown => ("RECOVERY REQUIRED", WARN),
+            },
+            _ if self.busy => ("LOOKING FOR PROFILES", MUTED),
+            _ => match &self.discovery {
+                Some(d) if d.conflicting_tunnel => ("OTHER TUNNEL ACTIVE", WARN),
+                Some(d) if d.profiles.is_empty() => ("SETUP REQUIRED", WARN),
+                Some(_) => ("NOT CONNECTED BY ROUTERUNE", MUTED),
+                None => ("STATUS UNAVAILABLE", WARN),
+            },
+        };
+
+        egui::Frame::new()
+            .fill(CARD)
+            .stroke(egui::Stroke::new(1.0_f32, Color32::from_rgb(39, 58, 76)))
+            .inner_margin(16)
+            .corner_radius(14)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("●").color(color));
+                    ui.label(RichText::new(status).size(11.5).strong().color(color));
+                    if self.busy {
+                        ui.spinner();
+                    }
+                });
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(if self.owned.is_some() {
+                        "Your connection"
+                    } else {
+                        "Your route, your control."
+                    })
+                    .size(21.0)
+                    .strong()
+                    .color(PAPER),
+                );
+                ui.label(
+                    RichText::new("Personal WireGuard test · may route all device traffic.")
+                        .small()
+                        .color(MUTED),
+                );
+                ui.add_space(8.0);
+                if self.owned.is_none() {
+                    self.setup(ui, ctx);
+                } else {
+                    self.managed(ui, ctx);
+                }
+                if !self.notice.is_empty() {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(&self.notice).small().color(MUTED));
+                }
+            });
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("●").color(MINT).small());
+            ui.label(RichText::new("No account required").small().color(MUTED));
+            ui.label(RichText::new("·").color(MUTED));
+            ui.label(RichText::new("No hosted relays yet").small().color(MUTED));
+        });
+    }
+
+    fn setup(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("LOCAL PROFILE").small().strong().color(MUTED));
+            if ui
+                .add_enabled(!self.busy, egui::Button::new("Refresh"))
+                .clicked()
+            {
+                self.notice = "Scanning local profiles…".into();
+                self.refresh(ctx);
+            }
+        });
+        if let Some(d) = &self.discovery {
+            if !d.profiles.is_empty() {
+                let old = self.chosen.clone();
+                let label = self
+                    .chosen
+                    .as_deref()
+                    .map(|id| self.profile_label(id))
+                    .unwrap_or_else(|| "Choose a profile".into());
+                ui.add_enabled_ui(!self.busy && !d.conflicting_tunnel, |ui| {
+                    egui::ComboBox::from_id_salt("local-wg-profile")
+                        .width(ui.available_width().max(80.0) - 24.0)
+                        .selected_text(label)
+                        .show_ui(ui, |ui| {
+                            for p in &d.profiles {
+                                let suffix = p.uuid.chars().take(8).collect::<String>();
+                                ui.selectable_value(
+                                    &mut self.chosen,
+                                    Some(p.uuid.clone()),
+                                    format!("{} · {}", p.name, suffix),
+                                );
+                            }
+                        });
+                });
+                if old != self.chosen {
+                    self.consent = false;
+                    self.probe = false;
+                }
+                ui.add_enabled_ui(!self.busy && !d.conflicting_tunnel, |ui| {
+                    ui.checkbox(
+                        &mut self.consent,
+                        "I authorize this profile and accept system-wide routing changes.",
+                    );
+                    ui.checkbox(
+                        &mut self.probe,
+                        if cfg!(target_os = "windows") {
+                            "Check handshake after activation (no external probe)."
+                        } else {
+                            "Optional bound IPv4 HTTPS check via Proton ip.me."
+                        },
+                    );
+                });
+            }
+        }
+        let button = egui::Button::new(
+            RichText::new("Connect")
+                .strong()
+                .size(15.0)
+                .color(ACCENT_LOW),
+        )
+        .fill(MINT)
+        .corner_radius(8)
+        .min_size(egui::vec2(ui.available_width(), 42.0));
+        if ui.add_enabled(self.can_connect(), button).clicked() {
+            self.start(ctx, Operation::Connect);
+        }
+        ui.add_space(4.0);
+        ui.collapsing("First-time setup", |ui| {
+            if cfg!(target_os = "windows") {
+                ui.hyperlink_to("Windows dedicated profile instructions", "https://github.com/sidalikharef/routerune/tree/develop/apps/desktop-native#windows-first-connection");
+                ui.label("Install official WireGuard. Prepare a dedicated rr- service with manual start. Windows may prompt for service control.");
+            } else {
+                ui.hyperlink_to("Official WireGuard setup for Linux", "https://protonvpn.com/support/wireguard-linux");
+                ui.label("Import your own configuration into NetworkManager, disable autoconnect and stop any other active VPN before connecting.");
+            }
+            ui.label(RichText::new("No keys are requested or sent by RouteRune. Local profile checks do not prove game performance.").small().color(MUTED));
+        });
+    }
+
+    fn managed(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        if let Some(id) = &self.owned {
+            ui.label(RichText::new(self.profile_label(id)).strong());
+        }
+        let active = match &self.state {
+            State::Active(device)
+            | State::TrafficVerified(device)
+            | State::HandshakeVerified(device) => Some(device.as_str()),
+            _ => None,
+        };
+        let can_verify = active.is_some();
+        if let Some((proof, device)) = self.proof.as_ref().zip(active) {
+            let recent = proof.recent(device, Instant::now());
+            ui.label(
+                RichText::new(format!(
+                    "{} {} check {}s ago",
+                    if recent {
+                        "Last successful"
+                    } else {
+                        "Historical"
+                    },
+                    if proof.handshake {
+                        "kernel handshake"
+                    } else {
+                        "bound IPv4 HTTPS"
+                    },
+                    proof.at.elapsed().as_secs()
+                ))
+                .color(if recent { MINT } else { MUTED })
+                .small(),
+            );
+            if !recent {
+                ui.label(
+                    RichText::new("Evidence expired; verify again if needed.")
+                        .small()
+                        .color(WARN),
+                );
+            }
+        } else {
+            ui.label(
+                RichText::new("No current traffic evidence.")
+                    .small()
+                    .color(MUTED),
+            );
+        }
+        if self.operation != Some(Operation::Connect) {
+            ui.label(
+                RichText::new(format!(
+                    "Last state observation {}s ago",
+                    self.last_check.elapsed().as_secs()
+                ))
+                .small()
+                .color(MUTED),
+            );
+        }
+        ui.add_space(5.0);
+        let button =
+            egui::Button::new(RichText::new("Disconnect").strong().size(15.0).color(PAPER))
+                .fill(Color32::from_rgb(51, 68, 85))
+                .corner_radius(8)
+                .min_size(egui::vec2(ui.available_width(), 42.0));
+        if ui.add_enabled(!self.busy, button).clicked() {
+            self.start(ctx, Operation::Disconnect);
+        }
+        if ui
+            .add_enabled(
+                !self.busy && can_verify,
+                egui::Button::new(if cfg!(target_os = "windows") {
+                    "Check handshake"
+                } else {
+                    "Verify via Proton ip.me"
+                }),
+            )
+            .on_hover_text(if cfg!(target_os = "windows") {
+                "Reads latest handshake timestamp; no traffic generated."
+            } else {
+                "Sends an HTTPS request bound to the selected tunnel interface."
+            })
+            .clicked()
+        {
+            self.start(ctx, Operation::Verify);
+        }
+        ui.label(RichText::new("No game latency, kill-switch, DNS or IPv6 leak protection claim. If the app is killed, disconnect using your OS.").small().color(MUTED));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use routerune_desktop_native::nm_tunnel::Profile;
+
+    fn painted_text(ui: &mut TunnelUi, width: f32) -> String {
+        let ctx = egui::Context::default();
+        ctx.set_visuals(egui::Visuals::dark());
+        let mut input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(width, 720.0),
+            )),
+            ..Default::default()
+        };
+        // First frame builds font layout; second validates the actual
+        // native render path. No tick, network command or event is run.
+        let _ = ctx.run(input.clone(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |frame| ui.render(frame, ctx));
+        });
+        input.time = Some(0.2);
+        let frame = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |frame| ui.render(frame, ctx));
+        });
+        fn collect(shape: &egui::Shape, out: &mut String) {
+            match shape {
+                egui::Shape::Text(t) => {
+                    out.push_str(t.galley.text());
+                    out.push('\n');
+                }
+                egui::Shape::Vec(items) => {
+                    for item in items {
+                        collect(item, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut text = String::new();
+        for item in frame.shapes {
+            collect(&item.shape, &mut text);
+        }
+        text
+    }
+
+    #[test]
+    fn launch_without_profiles_shows_setup_and_no_connected_claim() {
+        let mut ui = TunnelUi {
+            discovery: Some(Discovery {
+                profiles: vec![],
+                conflicting_tunnel: false,
+            }),
+            ..Default::default()
+        };
+        for width in [340.0, 390.0, 540.0] {
+            let text = painted_text(&mut ui, width);
+            assert!(text.contains("SETUP REQUIRED"), "{text}");
+            assert!(text.contains("No hosted relays yet"), "{text}");
+            assert!(!text.contains("PROFILE ACTIVE"), "{text}");
+            assert!(!ui.can_connect());
+        }
+    }
+
+    #[test]
+    fn blocked_and_expired_evidence_have_distinct_rendered_states() {
+        let mut ui = TunnelUi {
+            discovery: Some(Discovery {
+                profiles: vec![Profile {
+                    uuid: "test".into(),
+                    name: "Local profile".into(),
+                }],
+                conflicting_tunnel: true,
+            }),
+            chosen: Some("test".into()),
+            consent: true,
+            ..Default::default()
+        };
+        let text = painted_text(&mut ui, 390.0);
+        assert!(text.contains("OTHER TUNNEL ACTIVE"), "{text}");
+        assert!(!ui.can_connect());
+        ui.owned = Some("test".into());
+        ui.state = State::Unknown;
+        assert!(painted_text(&mut ui, 390.0).contains("RECOVERY REQUIRED"));
+        assert!(ui.blocks_quit());
+        ui.state = State::Active("wg0".into());
+        ui.proof = Some(Proof {
+            interface: "wg0".into(),
+            at: Instant::now() - Duration::from_secs(200),
+            handshake: false,
+        });
+        let text = painted_text(&mut ui, 390.0);
+        assert!(text.contains("Evidence expired"), "{text}");
+        assert!(text.contains("Historical"), "{text}");
+    }
+}

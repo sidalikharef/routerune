@@ -1,0 +1,11 @@
+{
+  "wan_interface": "ens3",
+  "listen_port": 51820,
+  "peers": [
+    {
+      "address": "10.77.77.2",
+      "public_key": "REPLACE_WITH_INVITED_PEER_PUBLIC_KEY"
+    }
+  ],
+  "endpoints": []
+}
