@@ -230,8 +230,16 @@ impl MeasurementRound {
         now: u64,
         preferred: Option<policy::Region>,
     ) -> policy::Decision {
+        self.assess(dir, now, preferred).decision
+    }
+    pub fn assess(
+        &self,
+        dir: &policy::Directory,
+        now: u64,
+        preferred: Option<policy::Region>,
+    ) -> policy::Assessment {
         let preferences: Vec<_> = preferred.into_iter().collect();
-        policy::select(
+        policy::evaluate(
             dir,
             &self.target,
             &self.baseline,
