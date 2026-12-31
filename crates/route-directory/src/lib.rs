@@ -203,23 +203,80 @@ const MAX_AGE_SECONDS: u64 = 300;
 const MAX_ROUND_SKEW_SECONDS: u64 = 60;
 const MIN_IMPROVEMENT_US: u64 = 5_000;
 
-fn score(m: &Measurement, target: &Target, now: u64) -> Option<u64> {
-    if &m.target != target
-        || m.kind != MeasurementKind::AuthorizedTargetRtt
-        || m.sampled_at_unix_s > now
-        || now - m.sampled_at_unix_s > MAX_AGE_SECONDS
-        || !(5..=128).contains(&m.sent)
+/// The reasons an observation cannot support a route recommendation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EvidenceRejection {
+    InvalidTargetOrBaselinePath,
+    TargetMismatch,
+    NotAuthorizedTargetRtt,
+    FutureTimestamp,
+    Expired,
+    InvalidSample,
+    MissingMeasurement,
+    DuplicateMeasurement,
+    RoundSkew,
+    ExcessiveLoss,
+    BaselineUnavailable,
+    TooManyCandidates,
+}
+/// A heuristic, not an observed round-trip time.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ScoreBreakdown {
+    pub median_us: u64,
+    pub jitter_penalty_us: u64,
+    pub loss_basis_points: u64,
+    pub loss_penalty_us: u64,
+    pub total_us: u64,
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CandidateAssessment {
+    pub relay_id: String,
+    pub region: Region,
+    pub result: Result<ScoreBreakdown, EvidenceRejection>,
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Assessment {
+    pub decision: Decision,
+    pub baseline: Result<ScoreBreakdown, EvidenceRejection>,
+    /// Only explicitly approved candidates for this target's game are shown.
+    pub candidates: Vec<CandidateAssessment>,
+}
+
+fn score(m: &Measurement, target: &Target, now: u64) -> Result<ScoreBreakdown, EvidenceRejection> {
+    use EvidenceRejection::*;
+    if &m.target != target {
+        return Err(TargetMismatch);
+    }
+    if m.kind != MeasurementKind::AuthorizedTargetRtt {
+        return Err(NotAuthorizedTargetRtt);
+    }
+    if m.sampled_at_unix_s > now {
+        return Err(FutureTimestamp);
+    }
+    if now - m.sampled_at_unix_s > MAX_AGE_SECONDS {
+        return Err(Expired);
+    }
+    if !(5..=128).contains(&m.sent)
         || m.received < 3
         || m.received > m.sent
         || m.median_us == 0
         || m.median_us > 10_000_000
         || m.jitter_us > 10_000_000
     {
-        return None;
+        return Err(InvalidSample);
     }
+    let median_us = u64::from(m.median_us);
+    let jitter_penalty_us = 2 * u64::from(m.jitter_us);
     // Compare a common target with fixed units: 4ms penalty per loss percent.
     let loss_basis_points = (u64::from(m.sent - m.received) * 10_000) / u64::from(m.sent);
-    Some(u64::from(m.median_us) + 2 * u64::from(m.jitter_us) + 40 * loss_basis_points)
+    let loss_penalty_us = 40 * loss_basis_points;
+    Ok(ScoreBreakdown {
+        median_us,
+        jitter_penalty_us,
+        loss_basis_points,
+        loss_penalty_us,
+        total_us: median_us + jitter_penalty_us + loss_penalty_us,
+    })
 }
 fn direct(reason: DecisionReason, score: Option<u64>) -> Decision {
     Decision {
@@ -229,9 +286,102 @@ fn direct(reason: DecisionReason, score: Option<u64>) -> Decision {
         selected_score_us: score,
     }
 }
-/// Select only before a match. Same exact target, protocol, measurement method,
+/// Evaluate only before a match. Same exact target, protocol, measurement method,
 /// round timing and true target RTT required. Preference only breaks equal relay
 /// scores; it does not override evidence. Duplicate candidate samples fail closed.
+pub fn evaluate(
+    directory: &Directory,
+    target: &Target,
+    baseline: &Measurement,
+    candidates: &[Measurement],
+    now: u64,
+    preferred_regions: &[Region],
+) -> Assessment {
+    use EvidenceRejection::*;
+    let baseline_result = if !slug(&target.game)
+        || !slug(&target.method_id)
+        || target.endpoint.port() == 0
+        || baseline.path != Path::Direct
+    {
+        Err(InvalidTargetOrBaselinePath)
+    } else {
+        score(baseline, target, now)
+    };
+    let mut grouped: HashMap<&str, Vec<&Measurement>> = HashMap::new();
+    if candidates.len() <= 64 {
+        for sample in candidates {
+            if let Path::Relay(id) = &sample.path {
+                grouped.entry(id).or_default().push(sample);
+            }
+        }
+    }
+    let mut rows = Vec::new();
+    let mut eligible = Vec::new();
+    for relay in directory.relays_for(&target.game) {
+        let result = if baseline_result.is_err() {
+            Err(BaselineUnavailable)
+        } else if candidates.len() > 64 {
+            Err(TooManyCandidates)
+        } else {
+            match grouped.get(relay.id.as_str()).map(Vec::as_slice) {
+                None => Err(MissingMeasurement),
+                Some([m]) => score(m, target, now).and_then(|components| {
+                    if m.sampled_at_unix_s.abs_diff(baseline.sampled_at_unix_s)
+                        > MAX_ROUND_SKEW_SECONDS
+                    {
+                        return Err(RoundSkew);
+                    }
+                    // A degraded direct baseline is informative if sufficient
+                    // samples exist; candidates must not exceed 25% loss.
+                    if (u32::from(m.sent - m.received) * 4) > u32::from(m.sent) {
+                        return Err(ExcessiveLoss);
+                    }
+                    Ok(components)
+                }),
+                Some(_) => Err(DuplicateMeasurement),
+            }
+        };
+        if let Ok(components) = result {
+            let preference = preferred_regions
+                .iter()
+                .position(|r| *r == relay.region)
+                .unwrap_or(usize::MAX);
+            eligible.push((components.total_us, preference, relay.id.as_str(), relay));
+        }
+        rows.push(CandidateAssessment {
+            relay_id: relay.id.clone(),
+            region: relay.region,
+            result,
+        });
+    }
+    eligible.sort_by_key(|(s, preference, id, _)| (*s, *preference, *id));
+    rows.sort_by(|a, b| a.relay_id.cmp(&b.relay_id));
+    let decision = match (baseline_result, eligible.first()) {
+        (Err(_), _) => direct(DecisionReason::NoComparableDirectBaseline, None),
+        (Ok(base), None) => direct(DecisionReason::NoEligibleRelay, Some(base.total_us)),
+        (Ok(base), Some((best_score, _, _, _)))
+            if best_score.saturating_add(MIN_IMPROVEMENT_US) > base.total_us =>
+        {
+            direct(
+                DecisionReason::NoSignificantImprovement,
+                Some(base.total_us),
+            )
+        }
+        (Ok(base), Some((best_score, _, _, best))) => Decision {
+            selection: Selection::Relay((*best).clone()),
+            reason: DecisionReason::Improved,
+            direct_score_us: Some(base.total_us),
+            selected_score_us: Some(*best_score),
+        },
+    };
+    Assessment {
+        decision,
+        baseline: baseline_result,
+        candidates: rows,
+    }
+}
+/// Compatibility wrapper: the decision uses the exact same evaluation shown in
+/// the evidence report, not a separate scoring implementation.
 pub fn select(
     directory: &Directory,
     target: &Target,
@@ -240,64 +390,15 @@ pub fn select(
     now: u64,
     preferred_regions: &[Region],
 ) -> Decision {
-    if !slug(&target.game)
-        || !slug(&target.method_id)
-        || target.endpoint.port() == 0
-        || baseline.path != Path::Direct
-    {
-        return direct(DecisionReason::NoComparableDirectBaseline, None);
-    }
-    let direct_score = match score(baseline, target, now) {
-        Some(s) => s,
-        None => return direct(DecisionReason::NoComparableDirectBaseline, None),
-    };
-    let mut grouped: HashMap<&str, Vec<&Measurement>> = HashMap::new();
-    if candidates.len() > 64 {
-        return direct(DecisionReason::NoEligibleRelay, Some(direct_score));
-    }
-    for sample in candidates {
-        if let Path::Relay(id) = &sample.path {
-            grouped.entry(id).or_default().push(sample);
-        }
-    }
-    let mut eligible = Vec::new();
-    for relay in directory.relays_for(&target.game) {
-        let Some(samples) = grouped.get(relay.id.as_str()) else {
-            continue;
-        };
-        if samples.len() != 1 {
-            continue;
-        }
-        let m = samples[0];
-        if m.sampled_at_unix_s.abs_diff(baseline.sampled_at_unix_s) > MAX_ROUND_SKEW_SECONDS {
-            continue;
-        }
-        // Exclude candidate routes with >25% packet failures. A degraded direct
-        // baseline is still informative if sufficient samples exist.
-        if (u32::from(m.sent.saturating_sub(m.received)) * 4) > u32::from(m.sent) {
-            continue;
-        }
-        if let Some(s) = score(m, target, now) {
-            let preference = preferred_regions
-                .iter()
-                .position(|r| *r == relay.region)
-                .unwrap_or(usize::MAX);
-            eligible.push((s, preference, relay.id.as_str(), relay));
-        }
-    }
-    eligible.sort_by_key(|(s, preference, id, _)| (*s, *preference, *id));
-    let Some((best_score, _, _, best)) = eligible.first() else {
-        return direct(DecisionReason::NoEligibleRelay, Some(direct_score));
-    };
-    if best_score.saturating_add(MIN_IMPROVEMENT_US) > direct_score {
-        return direct(DecisionReason::NoSignificantImprovement, Some(direct_score));
-    }
-    Decision {
-        selection: Selection::Relay((*best).clone()),
-        reason: DecisionReason::Improved,
-        direct_score_us: Some(direct_score),
-        selected_score_us: Some(*best_score),
-    }
+    evaluate(
+        directory,
+        target,
+        baseline,
+        candidates,
+        now,
+        preferred_regions,
+    )
+    .decision
 }
 /// Session guard: a selection remains pinned until an explicit disconnect.
 /// A disconnect is an application event, not a route command.
@@ -397,7 +498,7 @@ mod tests {
         assert_eq!(
             Directory::import_local(
                 "a\toperator\tmarseille\t10.1.2.3:19090\twg-a",
-                &[approved.clone()]
+                std::slice::from_ref(&approved)
             )
             .unwrap_err(),
             DirectoryError::UnapprovedEntry
@@ -479,6 +580,115 @@ mod tests {
         assert_eq!(
             select(&d, &target(), &base, &[b], 1020, &[]).selection,
             Selection::Direct
+        );
+    }
+    #[test]
+    fn report_explains_every_approved_candidate_and_never_lists_unapproved() {
+        use EvidenceRejection::*;
+        let d = directory();
+        let mut base = sample(Path::Direct, 100_000);
+        base.received = 7; // Degraded direct baseline remains valid.
+        let mut a = sample(Path::Relay("paris-a".into()), 20_000);
+        a.jitter_us = 3_000;
+        a.received = 9;
+        let unknown = sample(Path::Relay("private-unapproved".into()), 1);
+        let assessment = evaluate(&d, &target(), &base, &[a.clone(), unknown], 1300, &[]);
+        assert_eq!(assessment.baseline.unwrap().total_us, 220_000);
+        assert_eq!(assessment.candidates.len(), 2);
+        assert_eq!(assessment.candidates[0].relay_id, "marseille-a");
+        assert_eq!(assessment.candidates[0].result, Err(MissingMeasurement));
+        assert_eq!(assessment.candidates[1].relay_id, "paris-a");
+        let expected = ScoreBreakdown {
+            median_us: 20_000,
+            jitter_penalty_us: 6_000,
+            loss_basis_points: 1000,
+            loss_penalty_us: 40_000,
+            total_us: 66_000,
+        };
+        assert_eq!(assessment.candidates[1].result, Ok(expected));
+        assert_eq!(
+            assessment.decision.selected_score_us,
+            Some(expected.total_us)
+        );
+        assert_eq!(
+            assessment.decision,
+            select(&d, &target(), &base, &[a], 1300, &[])
+        );
+        let expired = evaluate(&d, &target(), &base, &[], 1301, &[]);
+        assert_eq!(expired.baseline, Err(Expired));
+        assert_eq!(expired.decision.selection, Selection::Direct);
+        assert!(expired
+            .candidates
+            .iter()
+            .all(|c| c.result == Err(BaselineUnavailable)));
+    }
+    #[test]
+    fn rejection_categories_cover_bad_rounds_without_loosening_policy() {
+        use EvidenceRejection::*;
+        let d = directory();
+        let base = sample(Path::Direct, 80_000);
+        let good = sample(Path::Relay("paris-a".into()), 15_000);
+        let assess = |samples: Vec<Measurement>, now: u64| {
+            let a = evaluate(&d, &target(), &base, &samples, now, &[]);
+            assert_eq!(a.decision.selection, Selection::Direct);
+            a.candidates[1].result
+        };
+        let mut bad = good.clone();
+        bad.target.method_id = "different".into();
+        assert_eq!(assess(vec![bad], 1020), Err(TargetMismatch));
+        let mut bad = good.clone();
+        bad.kind = MeasurementKind::RelayTcpHandshake;
+        assert_eq!(assess(vec![bad], 1020), Err(NotAuthorizedTargetRtt));
+        let mut bad = good.clone();
+        bad.sampled_at_unix_s = 1021;
+        assert_eq!(assess(vec![bad], 1020), Err(FutureTimestamp));
+        let mut bad = good.clone();
+        bad.sampled_at_unix_s = 970;
+        assert_eq!(assess(vec![bad], 1300), Err(Expired));
+        let mut bad = good.clone();
+        bad.sampled_at_unix_s = 939;
+        assert_eq!(assess(vec![bad], 1020), Err(RoundSkew));
+        let mut bad = good.clone();
+        bad.received = 7;
+        assert_eq!(assess(vec![bad], 1020), Err(ExcessiveLoss));
+        let mut bad = good.clone();
+        bad.received = 11;
+        assert_eq!(assess(vec![bad], 1020), Err(InvalidSample));
+        assert_eq!(
+            assess(vec![good.clone(), good.clone()], 1020),
+            Err(DuplicateMeasurement)
+        );
+        assert_eq!(assess(vec![good.clone(); 65], 1020), Err(TooManyCandidates));
+        let mut invalid = base.clone();
+        invalid.path = Path::Relay("paris-a".into());
+        assert_eq!(
+            evaluate(
+                &d,
+                &target(),
+                &invalid,
+                std::slice::from_ref(&good),
+                1020,
+                &[]
+            )
+            .baseline,
+            Err(InvalidTargetOrBaselinePath)
+        );
+        // Loss boundary: exactly 25% remains eligible; score can still lose.
+        let mut boundary = good.clone();
+        boundary.sent = 8;
+        boundary.received = 6;
+        let report = evaluate(&d, &target(), &base, &[boundary], 1020, &[]);
+        assert!(report.candidates[1].result.is_ok());
+        assert_eq!(
+            report.decision.reason,
+            DecisionReason::NoSignificantImprovement
+        );
+        let equal_threshold = sample(Path::Relay("paris-a".into()), 75_000);
+        assert_eq!(
+            evaluate(&d, &target(), &base, &[equal_threshold], 1020, &[])
+                .decision
+                .reason,
+            DecisionReason::Improved
         );
     }
     #[test]

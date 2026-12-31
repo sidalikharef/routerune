@@ -73,6 +73,18 @@ A relay wins only if its score beats the direct baseline by at least 5 ms.
 Equal or insufficient improvement stays direct. Equal relay scores prefer
 the requested region order, then lexicographic ID. All limits are explicit
 heuristics to tune from repeat experiments, not guaranteed game performance.
+The shared offline `evaluate()` API returns a typed baseline result and an
+eligibility result for every approved relay for the target game. It includes
+the exact median, jitter penalty, integer loss basis points, loss penalty and
+total score components, or an explicit rejection (e.g. expired, future,
+different target/method, handshake-only, absent/duplicate measurement,
+excessive loss or incompatible round age). `select()` uses that same
+evaluation. Unknown or unapproved candidate IDs are not included in the
+report. The native developer workspace refreshes the report on the local
+clock and gives an explicit direct fallback; it never changes the existing
+plan or pinned session automatically. Measurements and the report stay
+in memory. No data is collected by this evaluation.
+
 Do not use unauthorized endpoints or game-provider servers to collect test data.
 
 ## Preserve egress throughout the match
