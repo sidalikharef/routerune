@@ -16,7 +16,7 @@ RouteRune is a Rust-first Linux and Windows project exploring responsive, user-o
 
 ## Native desktop preview (Linux and Windows)
 
-The [desktop app](apps/desktop-native/) uses native Rust egui/eframe, not a WebView. The compact window and tray provide Connect, optional release updates, and Contact. Build with Rust stable and the documented platform dependencies:
+The [desktop app](apps/desktop-native/) uses native Rust egui/eframe, not a WebView. The compact window and tray provide Connect, optional release updates, and Contact. Read-only local profile discovery, explicit connection readiness and conflict states, expiring traffic evidence, and a manual same-game comparison distinguish setup, activation, verification and actual observations. Build with Rust stable and the documented platform dependencies:
 
 ```sh
 cd apps/desktop-native
