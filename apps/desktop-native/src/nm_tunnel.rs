@@ -19,6 +19,7 @@ pub struct Profile {
 pub struct Discovery {
     pub profiles: Vec<Profile>,
     pub conflicting_tunnel: bool,
+    pub excluded_profiles: usize,
 }
 
 impl Discovery {
@@ -218,11 +219,49 @@ fn active_with(r: &impl Runner) -> Result<Vec<(String, String, String)>, String>
     }
     Ok(active)
 }
+fn discovery_profiles(r: &impl Runner) -> Result<(Vec<Profile>, usize), String> {
+    // The summary's AUTOCONNECT field is read-only metadata; do not look
+    // into WireGuard settings (which may contain private keys). LC_ALL=C is
+    // enforced by System::nm. One bounded command covers every profile.
+    let raw = r.nm(&[
+        "-t",
+        "--escape",
+        "yes",
+        "-f",
+        "UUID,TYPE,NAME,AUTOCONNECT",
+        "connection",
+        "show",
+    ])?;
+    let mut profiles = Vec::new();
+    let mut excluded = 0;
+    let mut seen = std::collections::HashSet::new();
+    for line in raw.lines() {
+        let f = fields(line).ok_or("Malformed profile readiness listing.")?;
+        if f.len() != 4 || !valid_uuid(&f[0]) || !seen.insert(f[0].clone()) {
+            return Err("Malformed or duplicate profile readiness listing.".into());
+        }
+        if f[1] != "wireguard" {
+            continue;
+        }
+        if f[3] == "no" {
+            profiles.push(Profile {
+                uuid: f[0].clone(),
+                name: f[2].clone(),
+            });
+        } else {
+            // Unknown or enabled autoconnect is not safe to present as ready.
+            // Do not mutate the profile or silently fall back to another one.
+            excluded += 1;
+        }
+    }
+    Ok((profiles, excluded))
+}
 fn discover_with(r: &impl Runner) -> Result<Discovery, String> {
-    let profiles = list_with(r)?;
+    let (profiles, excluded_profiles) = discovery_profiles(r)?;
     let active = active_with(r)?;
     Ok(Discovery {
         profiles,
+        excluded_profiles,
         conflicting_tunnel: active
             .iter()
             .any(|(_, ty, _)| ty == "vpn" || ty == "wireguard"),
@@ -549,10 +588,26 @@ mod tests {
         assert_eq!(connect_with(&m, ID, true).state, State::Unknown);
         assert!(m.steps.borrow().is_empty());
     }
+    fn readiness_listing(raw: &str) -> Step {
+        step(
+            &[
+                "-t",
+                "--escape",
+                "yes",
+                "-f",
+                "UUID,TYPE,NAME,AUTOCONNECT",
+                "connection",
+                "show",
+            ],
+            raw,
+        )
+    }
+    fn manual_listing() -> Step {
+        readiness_listing(&format!("{ID}:wireguard:Proton\\: Test:no\n"))
+    }
     #[test]
     fn discovery_is_read_only_and_blocks_an_active_vpn() {
-        let mut s = setup();
-        let listing = s.remove(0);
+        let listing = manual_listing();
         let m = mock(vec![listing, active(true)], false);
         let d = discover_with(&m).unwrap();
         assert_eq!(d.profiles.len(), 1);
@@ -562,8 +617,7 @@ mod tests {
     }
     #[test]
     fn discovery_cannot_select_missing_profile_or_unknown_state() {
-        let mut s = setup();
-        let listing = s.remove(0);
+        let listing = manual_listing();
         let m = mock(vec![listing.clone(), active(false)], false);
         let d = discover_with(&m).unwrap();
         assert!(d.can_select(ID));
@@ -571,6 +625,35 @@ mod tests {
         let mut failure = active(false);
         failure.1 = Err("failed".into());
         assert!(discover_with(&mock(vec![listing, failure], false)).is_err());
+    }
+    #[test]
+    fn discovery_excludes_auto_or_unknown_profiles_and_ignores_non_wireguard() {
+        let automatic = "12345678-abcd-1234-abcd-123456789abd";
+        let unknown = "12345678-abcd-1234-abcd-123456789abe";
+        let ethernet = "12345678-abcd-1234-abcd-123456789abf";
+        let listing = readiness_listing(&format!(
+            "{ID}:wireguard:Manual:no\n{automatic}:wireguard:Auto:yes\n{unknown}:wireguard:Unknown:--\n{ethernet}:ethernet:Eth:yes"
+        ));
+        let m = mock(vec![listing, active(false)], false);
+        let d = discover_with(&m).unwrap();
+        assert_eq!(d.profiles.len(), 1);
+        assert_eq!(d.excluded_profiles, 2);
+        assert!(d.can_select(ID));
+        assert!(!d.can_select(automatic));
+        assert!(!d.can_select(unknown));
+        assert!(!d.can_select(ethernet));
+        assert!(m.steps.borrow().is_empty());
+    }
+    #[test]
+    fn discovery_rejects_malformed_or_duplicate_summary_without_any_action() {
+        for raw in [
+            format!("{ID}:wireguard:Wrong"),
+            format!("{ID}:wireguard:A:no\n{ID}:wireguard:B:yes"),
+        ] {
+            let m = mock(vec![readiness_listing(&raw)], false);
+            assert!(discover_with(&m).is_err());
+            assert!(m.steps.borrow().is_empty());
+        }
     }
     #[test]
     fn disconnect_never_deactivates_a_changed_non_wireguard_connection() {
