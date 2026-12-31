@@ -472,6 +472,10 @@ fn main() -> eframe::Result<()> {
         .with_inner_size([390.0, 560.0])
         .with_min_inner_size([340.0, 430.0])
         .with_max_inner_size([540.0, 720.0]);
+    // Match the installed user-local desktop entry on Wayland.
+    if cfg!(target_os = "linux") {
+        viewport = viewport.with_app_id("cc.sidalikharef.RouteRune");
+    }
     if let Some(rgba) = logo_rgba() {
         viewport = viewport.with_icon(egui::IconData {
             rgba,
