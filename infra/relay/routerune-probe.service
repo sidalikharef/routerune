@@ -1,0 +1,26 @@
+[Unit]
+Description=RouteRune private WireGuard TCP handshake probe
+After=wg-quick@rr0.service
+Requires=wg-quick@rr0.service
+
+[Service]
+Type=simple
+DynamicUser=yes
+ExecStart=/usr/bin/python3 -B /opt/routerune-relay/probe.py --bind 10.77.77.1
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_UNIX
+CapabilityBoundingSet=
+AmbientCapabilities=
+IPAddressDeny=any
+IPAddressAllow=10.77.77.0/24
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img" aria-labelledby="title desc">
+  <title id="title">RouteRune</title>
+  <desc id="desc">A mint routing path forming the letter R against a dark navy rounded square.</desc>
+  <rect x="4" y="4" width="120" height="120" rx="30" fill="#0A1325"/>
+  <rect x="4.5" y="4.5" width="119" height="119" rx="29.5" fill="none" stroke="#26354A"/>
+  <path d="M39 94V34H65A17 17 0 0 1 65 68H39M65 68L91 94" fill="none" stroke="#54F6C3" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="39" cy="34" r="7" fill="#54F6C3" stroke="#0A1325" stroke-width="2"/>
+  <circle cx="39" cy="94" r="7" fill="#54F6C3" stroke="#0A1325" stroke-width="2"/>
+  <circle cx="91" cy="94" r="7" fill="#54F6C3" stroke="#0A1325" stroke-width="2"/>
+  <circle cx="65" cy="68" r="5" fill="#0A1325" stroke="#54F6C3" stroke-width="2"/>
+</svg>

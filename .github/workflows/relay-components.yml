@@ -1,0 +1,59 @@
+name: Relay components
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  route-directory:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: crates/route-directory
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - run: rustup toolchain install 1.85.1 --profile minimal --component rustfmt --component clippy
+      - run: cargo +1.85.1 fmt --all -- --check
+      - run: cargo +1.85.1 clippy --locked --all-targets -- -D warnings
+      - run: cargo +1.85.1 test --locked
+      - run: cargo +1.85.1 build --locked --release
+  windows-adapter:
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: crates/windows-adapter
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - run: rustup toolchain install 1.85.1 --profile minimal --component rustfmt --component clippy
+      - run: cargo +1.85.1 fmt --all -- --check
+      - run: cargo +1.85.1 clippy --locked --all-targets -- -D warnings
+      - run: cargo +1.85.1 test --locked
+      - run: cargo +1.85.1 build --locked --release
+  private-relay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - run: python3 -m unittest discover -s infra/relay -p 'test_*.py'
+      - run: python3 -m compileall -q infra/relay
+      # No privileged networking or external relay probing in CI.
+  release-mail:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: backend/release-mail
+    env:
+      GOTOOLCHAIN: go1.24.13
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - run: go version
+      - run: go mod verify
+      - run: go vet ./...
+      - run: go test -count=1 ./...
