@@ -1,4 +1,5 @@
 use eframe::egui::{self, Color32, RichText};
+use routerune_desktop_native::connection_diagnostics::{Diagnostics, Evidence, Readiness};
 #[cfg(not(target_os = "windows"))]
 use routerune_desktop_native::nm_tunnel as tunnel;
 use routerune_desktop_native::nm_tunnel::{Discovery, Outcome, State};
@@ -33,6 +34,8 @@ pub struct TunnelUi {
     notice: String,
     last_check: Instant,
     proof: Option<Proof>,
+    diagnostics: Diagnostics,
+    diagnostics_copied: bool,
     tx: Sender<Event>,
     rx: Receiver<Event>,
 }
@@ -52,6 +55,8 @@ impl Default for TunnelUi {
             notice: String::new(),
             last_check: Instant::now(),
             proof: None,
+            diagnostics: Diagnostics::default(),
+            diagnostics_copied: false,
             tx,
             rx,
         }
@@ -71,6 +76,7 @@ impl TunnelUi {
             return;
         }
         self.initial_scan_started = true;
+        self.diagnostics.begin_scan(Instant::now());
         self.busy = true;
         self.discovery = None;
         self.consent = false;
@@ -115,6 +121,7 @@ impl TunnelUi {
         };
         self.busy = true;
         self.operation = Some(action);
+        self.diagnostics.requested(action, Instant::now());
         let tx = self.tx.clone();
         let ctx = ctx.clone();
         let probe = self.probe;
@@ -128,6 +135,7 @@ impl TunnelUi {
             }
             .into();
             self.proof = None;
+            self.diagnostics.evidence(Evidence::None, Instant::now());
         }
         thread::spawn(move || {
             let result = match action {
@@ -159,6 +167,8 @@ impl TunnelUi {
             self.operation = None;
             match event {
                 Event::Discovery(Ok(discovery)) => {
+                    self.diagnostics
+                        .finished_scan(Some(&discovery), Instant::now());
                     self.chosen = self
                         .chosen
                         .take()
@@ -178,6 +188,7 @@ impl TunnelUi {
                     self.discovery = Some(discovery);
                 }
                 Event::Discovery(Err(e)) => {
+                    self.diagnostics.finished_scan(None, Instant::now());
                     self.discovery = None;
                     self.chosen = None;
                     self.consent = false;
@@ -186,7 +197,15 @@ impl TunnelUi {
                 }
                 Event::Operation(result, action) => {
                     self.last_check = Instant::now();
-                    if needs_explicit_recovery(&self.state, &result.state, action) {
+                    let explicit_recovery =
+                        needs_explicit_recovery(&self.state, &result.state, action);
+                    self.diagnostics.observed(
+                        action,
+                        &result.state,
+                        explicit_recovery,
+                        self.last_check,
+                    );
+                    if explicit_recovery {
                         self.notice = "System reports inactive. Click Disconnect to confirm recovery before continuing.".into();
                         continue;
                     }
@@ -226,6 +245,11 @@ impl TunnelUi {
                 }
             }
         }
+        let now = Instant::now();
+        self.diagnostics.evidence(
+            Evidence::from_observed(&self.state, self.proof.as_ref(), now),
+            now,
+        );
         if self.owned.is_some() {
             let cadence = Duration::from_secs(if cfg!(target_os = "windows") { 15 } else { 5 });
             if !self.busy && self.last_check.elapsed() >= cadence {
@@ -312,6 +336,26 @@ impl TunnelUi {
             ui.label(RichText::new("·").color(MUTED));
             ui.label(RichText::new("No hosted relays yet").small().color(MUTED));
         });
+        let now = Instant::now();
+        let readiness = Readiness {
+            managed: self.owned.is_some(),
+            selected: self.chosen.as_ref().is_some_and(|id| {
+                self.discovery
+                    .as_ref()
+                    .is_some_and(|d| d.profiles.iter().any(|p| &p.uuid == id))
+            }),
+            consent: self.consent,
+            connect_enabled: self.can_connect(),
+            operation: self.operation,
+            evidence: Evidence::from_observed(&self.state, self.proof.as_ref(), now),
+        };
+        crate::connection_diagnostics_ui::panel(
+            ui,
+            &mut self.diagnostics,
+            readiness,
+            now,
+            &mut self.diagnostics_copied,
+        );
     }
 
     fn setup(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
@@ -560,6 +604,66 @@ mod tests {
             collect(&item.shape, &mut text);
         }
         text
+    }
+
+    #[test]
+    fn diagnostics_consumes_existing_events_without_private_identifiers_or_commands() {
+        let ctx = egui::Context::default();
+        let mut ui = TunnelUi {
+            initial_scan_started: true,
+            busy: true,
+            ..Default::default()
+        };
+        // Deliver an isolated fixture result over the existing channel. The
+        // initial_scan_started flag prevents a real local discovery.
+        ui.tx
+            .send(Event::Discovery(Ok(Discovery {
+                profiles: vec![Profile {
+                    uuid: "fixture-secret-id".into(),
+                    name: "Fixture Secret Profile".into(),
+                }],
+                conflicting_tunnel: false,
+                excluded_profiles: 2,
+            })))
+            .unwrap();
+        ui.tick(&ctx);
+        assert!(ui
+            .diagnostics
+            .scan_text(false, Instant::now())
+            .contains("1 manual-start candidate(s); 2 excluded"));
+        assert!(!ui.consent, "auto-select must never opt in");
+        assert!(!ui.can_connect());
+        assert!(painted_text(&mut ui, 390.0).contains("Connection diagnostics"));
+
+        ui.owned = Some("fixture-secret-id".into());
+        ui.operation = Some(Operation::Verify);
+        ui.busy = true;
+        ui.tx
+            .send(Event::Operation(
+                Outcome {
+                    state: State::TrafficVerified("fixture-secret-interface".into()),
+                    message: "fixture raw private OS details 192.0.2.91".into(),
+                },
+                Operation::Verify,
+            ))
+            .unwrap();
+        ui.tick(&ctx);
+        let now = Instant::now();
+        let readiness = Readiness {
+            managed: true,
+            selected: true,
+            consent: true,
+            connect_enabled: false,
+            operation: None,
+            evidence: Evidence::from_observed(&ui.state, ui.proof.as_ref(), now),
+        };
+        let report = ui.diagnostics.redacted_report(readiness, now);
+        assert!(report.contains("bound IPv4 HTTPS check succeeded"));
+        assert!(report.contains("point-in-time evidence only"));
+        assert!(!report.contains("fixture-secret"));
+        assert!(!report.contains("Fixture Secret Profile"));
+        assert!(!report.contains("192.0.2.91"));
+        assert!(ui.blocks_quit());
     }
 
     #[test]
