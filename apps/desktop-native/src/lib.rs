@@ -1,3 +1,4 @@
+pub mod connection_diagnostics;
 pub mod latency_journal;
 pub mod nm_tunnel;
 pub mod ping_compare;
