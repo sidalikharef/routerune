@@ -21,7 +21,7 @@ pub struct Comparison {
     pub conservative_gain_ms: f64,
     pub verdict: Verdict,
 }
-fn stats(raw: &str) -> Result<Stats, &'static str> {
+pub fn stats(raw: &str) -> Result<Stats, &'static str> {
     if raw.len() > 2048 {
         return Err("Sample text is too long.");
     }

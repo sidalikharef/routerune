@@ -1,7 +1,7 @@
 //! Windows personal WireGuard service control, separate from game-route planner.
 //! Only a dedicated pre-installed manual-start official service is eligible.
 //! No private config reads, service creation, registry writes or ACL changes.
-use crate::nm_tunnel::{Outcome, Profile, State};
+use crate::nm_tunnel::{Discovery, Outcome, Profile, State};
 use serde::Deserialize;
 use std::{
     io::Read,
@@ -233,9 +233,8 @@ fn selected<'a>(s: &'a Snapshot, name: &str) -> Result<&'a Service, String> {
     }
     Ok(p)
 }
-fn list_with(r: &impl Runner) -> Result<Vec<Profile>, String> {
-    let s = checked(r)?;
-    Ok(s.services
+fn profiles(s: &Snapshot) -> Vec<Profile> {
+    s.services
         .iter()
         .filter_map(|p| {
             let name = p.name.strip_prefix(PREFIX)?;
@@ -244,7 +243,17 @@ fn list_with(r: &impl Runner) -> Result<Vec<Profile>, String> {
                 name: name.into(),
             })
         })
-        .collect())
+        .collect()
+}
+fn list_with(r: &impl Runner) -> Result<Vec<Profile>, String> {
+    checked(r).map(|s| profiles(&s))
+}
+fn discover_with(r: &impl Runner) -> Result<Discovery, String> {
+    let s = checked(r)?;
+    Ok(Discovery {
+        profiles: profiles(&s),
+        conflicting_tunnel: s.services.iter().any(|p| p.state != "Stopped"),
+    })
 }
 fn observe(r: &impl Runner, name: &str) -> Result<State, String> {
     if !valid_name(name) {
@@ -373,6 +382,13 @@ fn verify_with(r: &impl Runner, name: &str) -> Outcome {
         _=>outcome(State::Unknown,"Windows service changed while checking."),
     }
 }
+pub fn discover() -> Result<Discovery, String> {
+    if cfg!(target_os = "windows") {
+        discover_with(&System)
+    } else {
+        Err("Windows only.".into())
+    }
+}
 pub fn list() -> Result<Vec<Profile>, String> {
     if cfg!(target_os = "windows") {
         list_with(&System)
@@ -475,6 +491,21 @@ mod tests {
         );
         assert_eq!(disconnect_with(&m, "rr-test").state, State::Disconnected);
         assert_eq!(*m.ops.borrow(), vec![true, false]);
+    }
+    #[test]
+    fn discovery_is_read_only_and_blocks_active_or_transitioning_services() {
+        for state in ["Running", "Start Pending", "Stop Pending"] {
+            let m = mock(state);
+            let d = discover_with(&m).unwrap();
+            assert!(d.conflicting_tunnel);
+            assert!(!d.can_select("rr-test"));
+            assert!(m.ops.borrow().is_empty());
+        }
+        let m = mock("Stopped");
+        assert!(discover_with(&m).unwrap().can_select("rr-test"));
+        m.services.borrow_mut()[0].start_mode = "Auto".into();
+        assert!(!discover_with(&m).unwrap().can_select("rr-test"));
+        assert!(m.ops.borrow().is_empty());
     }
     #[test]
     fn never_start_existing_active_or_auto() {

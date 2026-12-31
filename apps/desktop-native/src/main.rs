@@ -11,8 +11,12 @@ use std::{
 };
 
 const MINT: Color32 = Color32::from_rgb(84, 246, 195);
-const NAVY: Color32 = Color32::from_rgb(10, 19, 37);
-const MUTED: Color32 = Color32::from_rgb(155, 171, 190);
+const NAVY: Color32 = Color32::from_rgb(12, 20, 32);
+const CARD: Color32 = Color32::from_rgb(20, 31, 46);
+const PAPER: Color32 = Color32::from_rgb(235, 243, 251);
+const ACCENT_LOW: Color32 = Color32::from_rgb(9, 43, 33);
+const WARN: Color32 = Color32::from_rgb(250, 198, 113);
+const MUTED: Color32 = Color32::from_rgb(158, 176, 197);
 const SVG: &str = include_str!("../assets/logo.svg");
 #[derive(PartialEq)]
 enum Tab {
@@ -39,7 +43,7 @@ fn logo_rgba() -> Option<Vec<u8>> {
     );
     // tiny-skia stores premultiplied RGBA; egui and tray expect straight RGBA.
     let mut bytes = pixmap.take();
-    for p in bytes.chunks_exact_mut(4) {
+    for p in bytes.as_chunks_mut::<4>().0 {
         let a = u32::from(p[3]);
         if a > 0 && a < 255 {
             for c in &mut p[..3] {
@@ -85,10 +89,17 @@ impl App {
         visuals.window_fill = NAVY;
         visuals.selection.bg_fill = Color32::from_rgb(29, 83, 78);
         visuals.hyperlink_color = MINT;
+        visuals.override_text_color = Some(PAPER);
+        visuals.widgets.inactive.bg_fill = Color32::from_rgb(25, 39, 55);
+        visuals.widgets.hovered.bg_fill = Color32::from_rgb(34, 52, 70);
+        visuals.widgets.active.bg_fill = Color32::from_rgb(36, 78, 70);
+        visuals.widgets.noninteractive.bg_fill = CARD;
         ctx.set_visuals(visuals);
         ctx.style_mut(|style| {
             style.animation_time = 0.0;
-            style.spacing.item_spacing = egui::vec2(8.0, 8.0);
+            style.spacing.item_spacing = egui::vec2(8.0, 9.0);
+            style.spacing.button_padding = egui::vec2(10.0, 6.0);
+            style.spacing.interact_size.y = 28.0;
         });
         let logo = logo_rgba().map(|rgba| {
             ctx.load_texture(
@@ -171,9 +182,7 @@ impl App {
     }
     fn connect(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         self.tunnel_ui.render(ui, ctx);
-        ui.collapsing("Game ping comparison (LoL / CS2)", |ui| {
-            self.ping_ui.render(ui)
-        });
+        ui.collapsing("Latency comparison · manual", |ui| self.ping_ui.render(ui));
         ui.collapsing("Optional game route planning (dry run only)", |ui| {
             self.preview_route(ui, ctx)
         });
@@ -201,7 +210,7 @@ impl App {
             self.notice.clear();
         }
         if !cfg!(target_os = "linux") {
-            ui.label(RichText::new("Windows tunnel integration is not implemented. Route evidence and planned pin are local only.").color(MUTED));
+            ui.label(RichText::new("Game-specific route planning is unavailable on Windows. Personal WireGuard connection is separate.").color(MUTED));
             return;
         }
         let valid = routerune_desktop_native::valid_relay_id(&self.relay_id);
@@ -371,26 +380,50 @@ impl eframe::App for App {
             self.tab = Tab::Connect;
             self.tunnel_ui.quit_notice();
         }
-        egui::CentralPanel::default().show(ctx,|ui|{
-    ui.horizontal(|ui|{
-      if let Some(logo)=&self.logo{ui.add(egui::Image::new((logo.id(),egui::vec2(44.0,44.0))));}
-      ui.vertical(|ui|{ui.label(RichText::new("RouteRune").size(23.0).color(MINT).strong());ui.label(RichText::new("Lightweight routing • development").small().color(MUTED));});
-    });
-    ui.separator();ui.horizontal(|ui|{
-      ui.selectable_value(&mut self.tab,Tab::Connect,"Connect");
-      ui.selectable_value(&mut self.tab,Tab::Updates,"Subscribe");
-      ui.selectable_value(&mut self.tab,Tab::Contact,"Contact us");
-    });ui.separator();
-    let footer=if self.tray_ready {65.0} else {36.0};
-    let height=(ui.available_height()-footer).max(100.0);
-    egui::ScrollArea::vertical().max_height(height).show(ui,|ui|{match self.tab{Tab::Connect=>self.connect(ui,ctx),Tab::Updates=>self.updates(ui,ctx),Tab::Contact=>Self::contact(ui)}});
-    ui.separator();
-    if self.tray_ready {ui.checkbox(&mut self.tray_verified,"The tray icon is visible");}
-    ui.horizontal(|ui|{
-      if ui.add_enabled(self.tray_ready && self.tray_verified,egui::Button::new("Hide to tray")).on_hover_text("Only use when the tray is visible. GNOME may require an indicator extension.").clicked(){ctx.send_viewport_cmd(ViewportCommand::Visible(false));}
-      if ui.button("Quit").clicked(){ctx.send_viewport_cmd(ViewportCommand::Close);}
-    });
-  });
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(NAVY).inner_margin(14))
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    if let Some(logo) = &self.logo {
+                        ui.add(egui::Image::new((logo.id(), egui::vec2(48.0, 48.0))));
+                    }
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new("RouteRune").size(24.0).color(PAPER).strong());
+                        ui.label(RichText::new("LOCAL-FIRST NETWORK TOOLS").size(10.0).color(MINT).strong());
+                    });
+                });
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.selectable_value(&mut self.tab, Tab::Connect, "Connect");
+                    ui.selectable_value(&mut self.tab, Tab::Updates, "Subscribe");
+                    ui.selectable_value(&mut self.tab, Tab::Contact, "Contact us");
+                });
+                ui.separator();
+                let footer = if self.tray_ready { 88.0 } else { 49.0 };
+                let height = (ui.available_height() - footer).max(80.0);
+                egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(height).show(ui, |ui| {
+                    match self.tab {
+                        Tab::Connect => self.connect(ui, ctx),
+                        Tab::Updates => self.updates(ui, ctx),
+                        Tab::Contact => Self::contact(ui),
+                    }
+                });
+                ui.separator();
+                if self.tray_ready {
+                    ui.checkbox(&mut self.tray_verified, "The tray icon is visible");
+                }
+                ui.horizontal_wrapped(|ui| {
+                    if self.tray_ready && ui.add_enabled(self.tray_verified, egui::Button::new("Hide to tray"))
+                        .on_hover_text("Only use when the tray is visible. GNOME may require an indicator extension.")
+                        .clicked() {
+                        ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+                    }
+                    if ui.button("Quit").clicked() {
+                        ctx.send_viewport_cmd(ViewportCommand::Close);
+                    }
+                    ui.label(RichText::new("FREE · DEVELOPMENT PREVIEW").small().color(MUTED));
+                });
+            });
     }
 }
 #[cfg(all(feature = "tray", any(target_os = "windows", target_os = "linux")))]
@@ -436,9 +469,9 @@ fn make_tray(
 }
 fn main() -> eframe::Result<()> {
     let mut viewport = egui::ViewportBuilder::default()
-        .with_inner_size([360.0, 440.0])
-        .with_min_inner_size([340.0, 400.0])
-        .with_max_inner_size([500.0, 620.0]);
+        .with_inner_size([390.0, 560.0])
+        .with_min_inner_size([340.0, 430.0])
+        .with_max_inner_size([540.0, 720.0]);
     if let Some(rgba) = logo_rgba() {
         viewport = viewport.with_icon(egui::IconData {
             rgba,

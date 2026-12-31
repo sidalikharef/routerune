@@ -13,6 +13,20 @@ pub struct Profile {
     pub uuid: String,
     pub name: String,
 }
+/// Read-only inventory. A blocked inventory is not permission to take over
+/// someone else's VPN; connect also revalidates the live OS state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Discovery {
+    pub profiles: Vec<Profile>,
+    pub conflicting_tunnel: bool,
+}
+
+impl Discovery {
+    pub fn can_select(&self, id: &str) -> bool {
+        !self.conflicting_tunnel && self.profiles.iter().any(|p| p.uuid == id)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum State {
     Disconnected,
@@ -204,6 +218,16 @@ fn active_with(r: &impl Runner) -> Result<Vec<(String, String, String)>, String>
     }
     Ok(active)
 }
+fn discover_with(r: &impl Runner) -> Result<Discovery, String> {
+    let profiles = list_with(r)?;
+    let active = active_with(r)?;
+    Ok(Discovery {
+        profiles,
+        conflicting_tunnel: active
+            .iter()
+            .any(|(_, ty, _)| ty == "vpn" || ty == "wireguard"),
+    })
+}
 fn observe(r: &impl Runner, uuid: &str) -> Result<State, String> {
     if !valid_uuid(uuid) {
         return Err("Invalid profile UUID.".into());
@@ -229,6 +253,16 @@ fn disconnect_with(r: &impl Runner, uuid: &str) -> Outcome {
             State::Unknown,
             "Invalid profile identifier; use system network settings.",
         );
+    }
+    // Revalidate identity and type BEFORE taking down anything. A UUID that
+    // was reused or a failed observation must not cause another connection to
+    // be deactivated.
+    match observe(r, uuid) {
+        Ok(State::Disconnected) => {
+            return outcome(State::Disconnected, "Profile is already inactive.");
+        }
+        Ok(State::Active(_)) => {}
+        _ => return outcome(State::Unknown, "Cannot verify the selected WireGuard profile. Use NetworkManager to inspect it before retrying."),
     }
     // Never modify or delete a profile; only deactivate the exact UUID.
     let result = r.nm(&["--wait", "12", "connection", "down", "uuid", uuid]);
@@ -313,6 +347,13 @@ fn connect_with(r: &impl Runner, uuid: &str, verify: bool) -> Outcome {
                 format!("Activation could not be verified. {}", cleanup.message),
             )
         }
+    }
+}
+pub fn discover() -> Result<Discovery, String> {
+    if cfg!(target_os = "linux") {
+        discover_with(&System)
+    } else {
+        Err("Linux NetworkManager only.".into())
     }
 }
 pub fn list() -> Result<Vec<Profile>, String> {
@@ -485,6 +526,7 @@ mod tests {
     fn down_uses_exact_uuid_and_checks_inactive() {
         let m = mock(
             vec![
+                active(true),
                 step(&["--wait", "12", "connection", "down", "uuid", ID], "ok"),
                 active(false),
             ],
@@ -499,11 +541,57 @@ mod tests {
         up.1 = Err("fail".into());
         s.extend([
             up,
+            active(true),
             step(&["--wait", "12", "connection", "down", "uuid", ID], "ok"),
             active(false),
         ]);
         let m = mock(s, true);
         assert_eq!(connect_with(&m, ID, true).state, State::Unknown);
+        assert!(m.steps.borrow().is_empty());
+    }
+    #[test]
+    fn discovery_is_read_only_and_blocks_an_active_vpn() {
+        let mut s = setup();
+        let listing = s.remove(0);
+        let m = mock(vec![listing, active(true)], false);
+        let d = discover_with(&m).unwrap();
+        assert_eq!(d.profiles.len(), 1);
+        assert!(d.conflicting_tunnel);
+        assert!(!d.can_select(ID));
+        assert!(m.steps.borrow().is_empty());
+    }
+    #[test]
+    fn discovery_cannot_select_missing_profile_or_unknown_state() {
+        let mut s = setup();
+        let listing = s.remove(0);
+        let m = mock(vec![listing.clone(), active(false)], false);
+        let d = discover_with(&m).unwrap();
+        assert!(d.can_select(ID));
+        assert!(!d.can_select("not-listed"));
+        let mut failure = active(false);
+        failure.1 = Err("failed".into());
+        assert!(discover_with(&mock(vec![listing, failure], false)).is_err());
+    }
+    #[test]
+    fn disconnect_never_deactivates_a_changed_non_wireguard_connection() {
+        let changed = step(
+            &[
+                "-t",
+                "--escape",
+                "yes",
+                "-f",
+                "UUID,TYPE,DEVICE",
+                "connection",
+                "show",
+                "--active",
+            ],
+            &format!("{ID}:ethernet:eth0"),
+        );
+        let m = mock(vec![changed], false);
+        assert_eq!(disconnect_with(&m, ID).state, State::Unknown);
+        assert!(m.steps.borrow().is_empty());
+        let m = mock(vec![active(false)], false);
+        assert_eq!(disconnect_with(&m, ID).state, State::Disconnected);
         assert!(m.steps.borrow().is_empty());
     }
     #[test]
