@@ -2,7 +2,7 @@ use crate::{MINT, MUTED, PAPER, WARN};
 use eframe::egui::{self, RichText};
 use routerune_desktop_native::{
     latency_journal::{redacted_report, GameTag, Journal, RegionTag, Session, MAX_SESSIONS},
-    ping_compare::{Comparison, Verdict},
+    ping_compare::{Comparison, Stats, Verdict},
 };
 
 #[derive(Default)]
@@ -14,6 +14,8 @@ pub struct JournalUi {
     loaded: bool,
     notice: String,
     confirm_clear: bool,
+    filter_game: Option<GameTag>,
+    filter_region: Option<RegionTag>,
     #[cfg(test)]
     test_store: Option<Journal>,
 }
@@ -115,6 +117,59 @@ impl JournalUi {
         });
     }
 
+    fn filters(&mut self, ui: &mut egui::Ui) {
+        ui.label(
+            RichText::new("FILTER SAVED SESSIONS")
+                .small()
+                .strong()
+                .color(MUTED),
+        );
+        ui.label("Filter game tag");
+        egui::ComboBox::from_id_salt("journal-filter-game")
+            .selected_text(self.filter_game.map(GameTag::label).unwrap_or("All games"))
+            .width((ui.available_width() - 20.0).max(80.0))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut self.filter_game, None, "All games");
+                for tag in GameTag::ALL {
+                    ui.selectable_value(&mut self.filter_game, Some(tag), tag.label());
+                }
+            });
+        ui.label("Filter region tag");
+        egui::ComboBox::from_id_salt("journal-filter-region")
+            .selected_text(
+                self.filter_region
+                    .map(RegionTag::label)
+                    .unwrap_or("All regions"),
+            )
+            .width((ui.available_width() - 20.0).max(80.0))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut self.filter_region, None, "All regions");
+                for tag in RegionTag::ALL {
+                    ui.selectable_value(&mut self.filter_region, Some(tag), tag.label());
+                }
+            });
+        if ui
+            .add_enabled(
+                self.filter_game.is_some() || self.filter_region.is_some(),
+                egui::Button::new("Reset filters"),
+            )
+            .clicked()
+        {
+            self.filter_game = None;
+            self.filter_region = None;
+        }
+    }
+    fn visible_sessions(&self) -> Vec<(usize, Session)> {
+        self.sessions
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(|(_, session)| {
+                self.filter_game.is_none_or(|tag| session.game == tag)
+                    && self.filter_region.is_none_or(|tag| session.region == tag)
+            })
+            .collect()
+    }
     pub fn history(&mut self, ui: &mut egui::Ui) {
         ui.collapsing("Saved local comparisons", |ui| {
             ui.label(RichText::new("Optional device-only journal · no account, sync or telemetry. Copy uses your clipboard; share only if you choose.").small().color(MUTED));
@@ -173,7 +228,20 @@ impl JournalUi {
                             }
                         });
                     }
-                    for (i, session) in self.sessions.iter().enumerate() {
+                    self.filters(ui);
+                    let visible = self.visible_sessions();
+                    ui.label(RichText::new(format!("Showing {} of {} saved comparisons", visible.len(), self.sessions.len())).strong().color(PAPER));
+                    ui.label(RichText::new("Most recently saved first. Each chart compares only its own three rounds. Tags do not prove matching conditions across dates; no historical performance trend is inferred.").small().color(MUTED));
+                    if visible.is_empty() {
+                        ui.label("No saved comparisons match these filters.");
+                    } else if visible.len() < self.sessions.len() && ui.button("Copy visible redacted reports").clicked() {
+                        let matching: Vec<_> = visible.iter().map(|(_, session)| *session).collect();
+                        self.notice = match Self::copy(ui, &matching) {
+                            Ok(()) => "Filtered redacted reports copied to clipboard.".into(),
+                            Err(e) => e,
+                        };
+                    }
+                    for (rank, (i, session)) in visible.iter().enumerate() {
                         // The journal validates each record before making it
                         // visible; nevertheless fail closed if state changes.
                         let Ok(c) = session.comparison() else { continue; };
@@ -190,6 +258,9 @@ impl JournalUi {
                             ui.label(RichText::new(format!("{} · {}", session.game.label(), session.region.label())).small().color(MUTED));
                             ui.label(RichText::new(verdict.0).strong().color(verdict.1));
                             ui.label(RichText::new(format!("{:.1} → {:.1} → {:.1} ms median · {} readings/round", c.direct_before.median_ms, c.tunnel.median_ms, c.direct_after.median_ms, c.direct_before.count)).small().color(MUTED));
+                            egui::CollapsingHeader::new("Three-round chart")
+                                .default_open(rank == 0)
+                                .show(ui, |ui| session_chart(ui, c));
                             ui.collapsing("Details and report", |ui| {
                                 if let Ok(summary) = session.summary() {
                                     ui.label(RichText::new(summary).small());
@@ -210,6 +281,79 @@ impl JournalUi {
             ui.label(RichText::new(&self.notice).small().color(MUTED));
         }
     }
+}
+
+/// One session's bars share the same zero-based scale: maximum observed p95.
+/// No cross-session scale or trend is inferred from optional coarse tags.
+fn chart_scale(c: Comparison) -> u32 {
+    c.direct_before
+        .p95_ms
+        .max(c.tunnel.p95_ms)
+        .max(c.direct_after.p95_ms)
+        .max(1)
+}
+fn session_chart(ui: &mut egui::Ui, c: Comparison) {
+    let max = chart_scale(c);
+    ui.label(
+        RichText::new(format!("Latency · 0–{max} ms (this session only)"))
+            .small()
+            .strong()
+            .color(PAPER),
+    );
+    ui.label(
+        RichText::new(
+            "Median = typical reading. P95 = 95th percentile; higher values can reveal spikes.",
+        )
+        .small()
+        .color(MUTED),
+    );
+    for (label, stats) in [
+        ("Direct before", c.direct_before),
+        ("Tunnel", c.tunnel),
+        ("Direct after", c.direct_after),
+    ] {
+        chart_round(ui, label, stats, max);
+    }
+    ui.label(
+        RichText::new("Manual observations, not an automated network benchmark.")
+            .small()
+            .color(MUTED),
+    );
+}
+fn chart_round(ui: &mut egui::Ui, label: &str, stats: Stats, max: u32) {
+    ui.add_space(3.0);
+    ui.label(
+        RichText::new(format!("{label} · {} readings", stats.count))
+            .strong()
+            .color(PAPER),
+    );
+    // Exact numerical labels remain readable without color or hover.
+    ui.label(
+        RichText::new(format!("Median {:.1} ms", stats.median_ms))
+            .small()
+            .color(PAPER),
+    );
+    chart_bar(ui, stats.median_ms, max, MINT);
+    ui.label(
+        RichText::new(format!("P95 {} ms", stats.p95_ms))
+            .small()
+            .color(PAPER),
+    );
+    chart_bar(ui, f64::from(stats.p95_ms), max, MUTED);
+}
+
+// Decorative bars (not progress controls): labels above expose the actual
+// values independently of color and the chart always begins at zero.
+fn chart_bar(ui: &mut egui::Ui, value: f64, max: u32, color: egui::Color32) {
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width().max(1.0), 6.0),
+        egui::Sense::hover(),
+    );
+    ui.painter().rect_filled(rect, 1.0, crate::CARD);
+    let fraction = (value / f64::from(max)).clamp(0.0, 1.0) as f32;
+    let bar =
+        egui::Rect::from_min_size(rect.min, egui::vec2(rect.width() * fraction, rect.height()));
+    ui.painter().rect_filled(bar, 1.0, color);
 }
 
 #[cfg(test)]
@@ -377,5 +521,125 @@ mod tests {
         );
         assert!(store.load().unwrap().is_empty());
         assert!(find_text(&frame, "Local comparisons deleted.").is_some());
+    }
+    fn sample_comparison() -> Comparison {
+        compare(
+            "80 80 80 80 80 80 80 80 80 120",
+            "60 60 60 60 60 60 60 60 60 100",
+            "82 82 82 82 82 82 82 82 82 130",
+            true,
+            false,
+        )
+        .unwrap()
+    }
+    #[test]
+    fn three_round_chart_uses_actual_values_and_one_zero_based_scale() {
+        let comparison = sample_comparison();
+        assert_eq!(chart_scale(comparison), 130);
+        for width in [320.0, 390.0] {
+            let ctx = egui::Context::default();
+            let frame = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 700.0),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| session_chart(ui, comparison));
+                },
+            );
+            for label in [
+                "Latency · 0–130 ms (this session only)",
+                "Direct before · 10 readings",
+                "Median 80.0 ms",
+                "P95 120 ms",
+                "Tunnel · 10 readings",
+                "Median 60.0 ms",
+                "P95 100 ms",
+                "Direct after · 10 readings",
+                "Median 82.0 ms",
+                "P95 130 ms",
+            ] {
+                assert!(
+                    find_text(&frame, label).is_some(),
+                    "missing {label} at {width}"
+                );
+            }
+            let bars: Vec<_> = frame
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Rect(r)
+                        if r.rect.height() == 6.0 && (r.fill == MINT || r.fill == MUTED) =>
+                    {
+                        Some(r.rect.width())
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(bars.len(), 6);
+            assert!((bars[0] / bars[5] - 80.0 / 130.0).abs() < 0.001);
+            assert!((bars[3] / bars[5] - 100.0 / 130.0).abs() < 0.001);
+        }
+    }
+    #[test]
+    fn actual_journal_filters_match_coarse_tags_and_preserve_stored_sessions() {
+        let c = sample_comparison();
+        let sessions = vec![
+            Session::now(c, GameTag::CounterStrike2, RegionTag::EuropeWest).unwrap(),
+            Session::now(c, GameTag::CounterStrike2, RegionTag::AsiaPacific).unwrap(),
+            Session::now(c, GameTag::LeagueOfLegends, RegionTag::EuropeWest).unwrap(),
+        ];
+        let mut ui = JournalUi {
+            sessions: sessions.clone(),
+            loaded: true,
+            ..Default::default()
+        };
+        let ctx = egui::Context::default();
+        let mut time = 0.1;
+        let _ = draw(&ctx, &mut ui, c, 0.0, vec![]);
+        let frame = draw(&ctx, &mut ui, c, time, vec![]);
+        let frame = click(
+            &ctx,
+            &mut ui,
+            c,
+            &frame,
+            "Saved local comparisons",
+            &mut time,
+        );
+        assert!(find_text(&frame, "Showing 3 of 3 saved comparisons").is_some());
+        let frame = click(&ctx, &mut ui, c, &frame, "All games", &mut time);
+        let frame = click(&ctx, &mut ui, c, &frame, "Counter-Strike 2", &mut time);
+        assert_eq!(ui.filter_game, Some(GameTag::CounterStrike2));
+        assert_eq!(ui.visible_sessions().len(), 2);
+        assert!(find_text(&frame, "Showing 2 of 3 saved comparisons").is_some());
+        let frame = click(&ctx, &mut ui, c, &frame, "All regions", &mut time);
+        let frame = click(&ctx, &mut ui, c, &frame, "Europe West", &mut time);
+        assert_eq!(ui.filter_region, Some(RegionTag::EuropeWest));
+        assert_eq!(ui.visible_sessions(), vec![(0, sessions[0])]);
+        assert!(find_text(&frame, "Showing 1 of 3 saved comparisons").is_some());
+        let frame = click(
+            &ctx,
+            &mut ui,
+            c,
+            &frame,
+            "Copy visible redacted reports",
+            &mut time,
+        );
+        assert_eq!(ui.notice, "Filtered redacted reports copied to clipboard.");
+        assert!(find_text(&frame, "Filtered redacted reports copied to clipboard.").is_some());
+        assert_eq!(ui.sessions, sessions);
+        ui.filter_region = Some(RegionTag::NorthAmerica);
+        time += 0.3;
+        let frame = draw(&ctx, &mut ui, c, time, vec![]);
+        assert!(find_text(&frame, "No saved comparisons match these filters.").is_some());
+        assert!(find_text(&frame, "Copy visible redacted reports").is_none());
+        let frame = click(&ctx, &mut ui, c, &frame, "Reset filters", &mut time);
+        assert_eq!(ui.filter_game, None);
+        assert_eq!(ui.filter_region, None);
+        assert!(find_text(&frame, "Showing 3 of 3 saved comparisons").is_some());
+        assert_eq!(ui.sessions, sessions);
     }
 }
