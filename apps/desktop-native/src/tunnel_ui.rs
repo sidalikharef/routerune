@@ -255,6 +255,9 @@ impl TunnelUi {
             _ if self.busy => ("LOOKING FOR PROFILES", MUTED),
             _ => match &self.discovery {
                 Some(d) if d.conflicting_tunnel => ("OTHER TUNNEL ACTIVE", WARN),
+                Some(d) if d.profiles.is_empty() && d.excluded_profiles > 0 => {
+                    ("PROFILE NEEDS SETUP", WARN)
+                }
                 Some(d) if d.profiles.is_empty() => ("SETUP REQUIRED", WARN),
                 Some(_) => ("NOT CONNECTED BY ROUTERUNE", MUTED),
                 None => ("STATUS UNAVAILABLE", WARN),
@@ -323,6 +326,29 @@ impl TunnelUi {
             }
         });
         if let Some(d) = &self.discovery {
+            ui.label(
+                RichText::new(format!(
+                    "{} eligible manual-start profile(s)",
+                    d.profiles.len()
+                ))
+                .small()
+                .color(MUTED),
+            );
+            if d.excluded_profiles > 0 {
+                let advice = if cfg!(target_os = "windows") {
+                    "Only dedicated manual-start official WireGuard services are eligible."
+                } else {
+                    "Autoconnect must be disabled for your dedicated profile."
+                };
+                ui.label(
+                    RichText::new(format!(
+                        "{} profile(s) excluded. {}",
+                        d.excluded_profiles, advice
+                    ))
+                    .small()
+                    .color(WARN),
+                );
+            }
             if !d.profiles.is_empty() {
                 let old = self.chosen.clone();
                 let label = self
@@ -378,16 +404,31 @@ impl TunnelUi {
             self.start(ctx, Operation::Connect);
         }
         ui.add_space(4.0);
-        ui.collapsing("First-time setup", |ui| {
+        let needs_setup = self
+            .discovery
+            .as_ref()
+            .is_none_or(|d| d.profiles.is_empty());
+        let instructions = |ui: &mut egui::Ui| {
             if cfg!(target_os = "windows") {
-                ui.hyperlink_to("Windows dedicated profile instructions", "https://github.com/sidalikharef/routerune/tree/develop/apps/desktop-native#windows-first-connection");
-                ui.label("Install official WireGuard. Prepare a dedicated rr- service with manual start. Windows may prompt for service control.");
+                ui.label("1. Prepare an authorized dedicated rr- service with manual start.");
+                ui.label("2. Stop other active WireGuard services in the official app.");
+                ui.hyperlink_to("Detailed Windows setup", "https://github.com/sidalikharef/routerune/tree/develop/apps/desktop-native#windows-first-connection");
             } else {
-                ui.hyperlink_to("Official WireGuard setup for Linux", "https://protonvpn.com/support/wireguard-linux");
-                ui.label("Import your own configuration into NetworkManager, disable autoconnect and stop any other active VPN before connecting.");
+                ui.label("1. Import your own authorized WireGuard profile in NetworkManager.");
+                ui.label(
+                    "2. Disable autoconnect for that dedicated profile and stop other active VPNs.",
+                );
+                ui.hyperlink_to("Detailed Linux setup", "https://github.com/sidalikharef/routerune/tree/develop/apps/desktop-native#fedora-first-connection-proton-or-your-own-relay");
             }
-            ui.label(RichText::new("No keys are requested or sent by RouteRune. Local profile checks do not prove game performance.").small().color(MUTED));
-        });
+            ui.label("3. Return here and select Refresh. No profile is changed by this app.");
+            ui.label(RichText::new("RouteRune does not provide hosted relays or ask for your keys. Local profile readiness is not proof of game performance.").small().color(MUTED));
+        };
+        if needs_setup {
+            ui.label(RichText::new("Get ready to connect").strong().color(PAPER));
+            instructions(ui);
+        } else {
+            ui.collapsing("First-time setup", instructions);
+        }
     }
 
     fn managed(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
@@ -527,6 +568,7 @@ mod tests {
             discovery: Some(Discovery {
                 profiles: vec![],
                 conflicting_tunnel: false,
+                excluded_profiles: 0,
             }),
             ..Default::default()
         };
@@ -540,6 +582,23 @@ mod tests {
     }
 
     #[test]
+    fn excluded_profiles_show_actionable_setup_and_connect_stays_blocked() {
+        let mut ui = TunnelUi {
+            discovery: Some(Discovery {
+                profiles: vec![],
+                conflicting_tunnel: false,
+                excluded_profiles: 2,
+            }),
+            ..Default::default()
+        };
+        let text = painted_text(&mut ui, 390.0);
+        assert!(text.contains("PROFILE NEEDS SETUP"), "{text}");
+        assert!(text.contains("2 profile(s) excluded"), "{text}");
+        assert!(text.contains("Detailed "), "{text}");
+        assert!(!ui.can_connect());
+    }
+
+    #[test]
     fn blocked_and_expired_evidence_have_distinct_rendered_states() {
         let mut ui = TunnelUi {
             discovery: Some(Discovery {
@@ -548,6 +607,7 @@ mod tests {
                     name: "Local profile".into(),
                 }],
                 conflicting_tunnel: true,
+                excluded_profiles: 0,
             }),
             chosen: Some("test".into()),
             consent: true,

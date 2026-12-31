@@ -250,8 +250,10 @@ fn list_with(r: &impl Runner) -> Result<Vec<Profile>, String> {
 }
 fn discover_with(r: &impl Runner) -> Result<Discovery, String> {
     let s = checked(r)?;
+    let profiles = profiles(&s);
     Ok(Discovery {
-        profiles: profiles(&s),
+        excluded_profiles: s.services.len().saturating_sub(profiles.len()),
+        profiles,
         conflicting_tunnel: s.services.iter().any(|p| p.state != "Stopped"),
     })
 }
@@ -504,7 +506,9 @@ mod tests {
         let m = mock("Stopped");
         assert!(discover_with(&m).unwrap().can_select("rr-test"));
         m.services.borrow_mut()[0].start_mode = "Auto".into();
-        assert!(!discover_with(&m).unwrap().can_select("rr-test"));
+        let d = discover_with(&m).unwrap();
+        assert!(!d.can_select("rr-test"));
+        assert_eq!(d.excluded_profiles, 1);
         assert!(m.ops.borrow().is_empty());
     }
     #[test]
