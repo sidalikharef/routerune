@@ -1,6 +1,9 @@
 //! Offline, manually entered in-game latency observations. Not a network probe,
 //! benchmark certification, game hook or automatic routing recommendation.
-#[derive(Debug, Clone, Copy, PartialEq)]
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Stats {
     pub median_ms: f64,
     pub p95_ms: u32,
@@ -66,6 +69,29 @@ pub fn compare(
     let a = stats(before)?;
     let b = stats(tunnel)?;
     let c = stats(after)?;
+    comparison_from_stats(a, b, c, disconnected)
+}
+
+/// The journal retains only validated aggregates, never raw observations. A
+/// loaded journal re-derives the verdict rather than trusting a stored claim.
+pub(crate) fn comparison_from_stats(
+    a: Stats,
+    b: Stats,
+    c: Stats,
+    disconnected: bool,
+) -> Result<Comparison, &'static str> {
+    for s in [a, b, c] {
+        if !(10..=60).contains(&s.count)
+            || !s.median_ms.is_finite()
+            || !(1.0..=10000.0).contains(&s.median_ms)
+            || (s.median_ms * 2.0).fract() != 0.0
+            || (s.count % 2 == 1 && s.median_ms.fract() != 0.0)
+            || !(1..=10000).contains(&s.p95_ms)
+            || f64::from(s.p95_ms) < s.median_ms
+        {
+            return Err("Invalid aggregate measurements.");
+        }
+    }
     if a.count != b.count || b.count != c.count {
         return Err("Use the same number of samples in every round.");
     }

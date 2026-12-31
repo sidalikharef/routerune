@@ -1,4 +1,4 @@
-use crate::{CARD, MINT, MUTED, PAPER, WARN};
+use crate::{latency_journal_ui::JournalUi, CARD, MINT, MUTED, PAPER, WARN};
 use eframe::egui::{self, RichText};
 use routerune_desktop_native::ping_compare::{self, Stats, Verdict};
 
@@ -10,6 +10,7 @@ pub struct PingUi {
     after: String,
     comparable: bool,
     disconnected: bool,
+    journal: JournalUi,
 }
 
 fn round(ui: &mut egui::Ui, label: &str, raw: &mut String) -> bool {
@@ -78,6 +79,7 @@ impl PingUi {
             .changed()
         {
             self.comparable = false;
+            self.journal.changed();
         }
 
         for (label, raw) in [
@@ -87,6 +89,7 @@ impl PingUi {
         ] {
             if round(ui, label, raw) {
                 self.comparable = false;
+                self.journal.changed();
             }
         }
         let rounds_ready = !self.region.trim().is_empty()
@@ -94,15 +97,25 @@ impl PingUi {
                 .iter()
                 .all(|raw| ping_compare::stats(raw).is_ok());
         ui.add_enabled_ui(rounds_ready, |ui| {
-            ui.checkbox(
-                &mut self.comparable,
-                "Same game, region, mode, interval and similar network conditions.",
-            );
+            if ui
+                .checkbox(
+                    &mut self.comparable,
+                    "Same game, region, mode, interval and similar network conditions.",
+                )
+                .changed()
+            {
+                self.journal.changed();
+            }
         });
-        ui.checkbox(
-            &mut self.disconnected,
-            "Tunnel caused a disconnect or connection problem.",
-        );
+        if ui
+            .checkbox(
+                &mut self.disconnected,
+                "Tunnel caused a disconnect or connection problem.",
+            )
+            .changed()
+        {
+            self.journal.changed();
+        }
 
         if self.disconnected {
             ui.label(
@@ -167,6 +180,7 @@ impl PingUi {
                                 );
                             }
                         });
+                    self.journal.current(ui, c);
                 }
                 Err(e) => {
                     ui.label(RichText::new(e).small().color(WARN));
@@ -182,9 +196,83 @@ impl PingUi {
             );
         }
 
-        ui.label(RichText::new("Observations stay in memory. This is not a route recommendation, packet-loss estimate or guaranteed performance gain.").small().color(MUTED));
-        if ui.button("Clear comparison").clicked() {
-            *self = Self::default();
+        ui.label(RichText::new("Raw observations stay in memory. Saving is optional and keeps validated aggregates only. This is not a route recommendation, packet-loss estimate or guaranteed performance gain.").small().color(MUTED));
+        if ui.button("Clear current comparison").clicked() {
+            self.region.clear();
+            self.before.clear();
+            self.tunnel.clear();
+            self.after.clear();
+            self.comparable = false;
+            self.disconnected = false;
+            self.journal.reset_current();
         }
+        self.journal.history(ui);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn painted(ui: &mut PingUi) -> String {
+        let context = egui::Context::default();
+        let run = |context: &egui::Context, ui: &mut PingUi| {
+            context.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(390.0, 1600.0),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |frame| ui.render(frame));
+                },
+            )
+        };
+        let _ = run(&context, ui);
+        let frame = run(&context, ui);
+        fn collect(shape: &egui::Shape, text: &mut String) {
+            match shape {
+                egui::Shape::Text(t) => {
+                    text.push_str(t.galley.text());
+                    text.push('\n');
+                }
+                egui::Shape::Vec(items) => {
+                    for item in items {
+                        collect(item, text);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut text = String::new();
+        for item in frame.shapes {
+            collect(&item.shape, &mut text);
+        }
+        text
+    }
+
+    #[test]
+    fn only_confirmed_complete_comparison_exposes_save_and_redacted_copy() {
+        let mut ui = PingUi::default();
+        assert!(!painted(&mut ui).contains("Save locally"));
+        let samples = "70 70 70 70 70 70 70 70 70 70";
+        ui.region = "Local free text, never retained".into();
+        ui.before = samples.into();
+        ui.tunnel = samples.into();
+        ui.after = samples.into();
+        let text = painted(&mut ui);
+        assert!(!text.contains("Save locally"));
+        assert!(!text.contains("Copy redacted report"));
+        ui.comparable = true;
+        let text = painted(&mut ui);
+        assert!(text.contains("Save locally"), "{text}");
+        assert!(text.contains("Copy redacted report"), "{text}");
+        assert!(text.contains("Not specified"));
+        ui.disconnected = true;
+        let text = painted(&mut ui);
+        assert!(text.contains("Connection problem"));
+        assert!(!text.contains("Lower direct median"), "{text}");
     }
 }
