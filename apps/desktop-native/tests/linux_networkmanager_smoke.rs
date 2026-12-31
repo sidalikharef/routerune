@@ -12,6 +12,9 @@ fn private_peer_actual_connection_and_disconnect() {
         .unwrap()
         .iter()
         .any(|p| p.uuid == uuid && p.name == "rrtest0"));
+    let discovery = nm_tunnel::discover().expect("read-only fixture discovery");
+    assert!(discovery.can_select(&uuid));
+    assert_eq!(discovery.excluded_profiles, 0);
     let result = nm_tunnel::connect(&uuid, false);
     assert_eq!(
         result.state,
@@ -26,6 +29,9 @@ fn private_peer_actual_connection_and_disconnect() {
         }
     }
     let cleanup = Cleanup(&uuid);
+    let discovery = nm_tunnel::discover().expect("active fixture discovery");
+    assert!(discovery.conflicting_tunnel);
+    assert!(!discovery.can_select(&uuid));
     let ping = Command::new("/usr/bin/ping")
         .args(["-I", "rrtest0", "-c", "2", "-W", "3", "10.251.254.2"])
         .output()
@@ -54,6 +60,7 @@ fn private_peer_actual_connection_and_disconnect() {
     assert!(timestamps[0] > 0, "No WireGuard handshake");
     assert_eq!(nm_tunnel::disconnect(&uuid).state, State::Disconnected);
     assert_eq!(nm_tunnel::status(&uuid).state, State::Disconnected);
+    assert!(nm_tunnel::discover().unwrap().can_select(&uuid));
     let route = Command::new("/usr/sbin/ip")
         .args(["route", "get", "10.251.254.2"])
         .output()

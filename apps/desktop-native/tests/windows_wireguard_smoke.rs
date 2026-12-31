@@ -15,6 +15,7 @@ fn actual_windows_service_lifecycle_and_handshake() {
         .iter()
         .any(|p| p.uuid == "rr-win-ci"));
     assert_eq!(tunnel::status("rr-win-ci").state, State::Disconnected);
+    assert!(tunnel::discover().unwrap().can_select("rr-win-ci"));
     let result = tunnel::connect("rr-win-ci", false);
     assert_eq!(
         result.state,
@@ -32,6 +33,9 @@ fn actual_windows_service_lifecycle_and_handshake() {
         }
     }
     let cleanup = Cleanup;
+    let discovery = tunnel::discover().expect("active fixture discovery");
+    assert!(discovery.conflicting_tunnel);
+    assert!(!discovery.can_select("rr-win-ci"));
     assert!(Command::new(r"C:\Windows\System32\sc.exe")
         .args(["start", "WireGuardTunnel$rr-win-peer"])
         .status()

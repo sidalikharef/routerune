@@ -63,6 +63,7 @@ mod tests {
                 name: "Test".into(),
             }],
             conflicting_tunnel: false,
+            excluded_profiles: 0,
         };
         assert!(can_connect(Some(&d), Some("test"), true, false, false));
         assert!(!can_connect(None, Some("test"), true, false, false));
