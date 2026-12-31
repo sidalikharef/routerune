@@ -50,11 +50,23 @@ Development status: core and GUI builds are tested in native CI. The isolated Li
 
 ## Preview artifacts and Fedora packaging
 
-Download the appropriate artifact from the successful [Native desktop build workflow](https://github.com/sidalikharef/routerune/actions/workflows/native-desktop.yml), unzip it, and run as an ordinary user. On Fedora install the distribution's normal GTK and indicator runtime libraries; for building the tray version, these official Fedora packages are relevant: [gtk3-devel](https://packages.fedoraproject.org/pkgs/gtk3/gtk3-devel/), [libappindicator-gtk3-devel](https://packages.fedoraproject.org/pkgs/libappindicator/libappindicator-gtk3-devel/), or [libayatana-appindicator-gtk3-devel](https://packages.fedoraproject.org/pkgs/libayatana-appindicator/libayatana-appindicator-gtk3-devel/). GNOME may require an AppIndicator extension. Other normal OpenGL/Wayland/X11 compile dependencies may be needed. Build locally with `cargo build --locked --release` from this directory for your distro's ABI. The no-tray fallback is `cargo build --locked --release --no-default-features --features gui`. Set executable permissions on an extracted Linux binary (`chmod +x routerune-desktop`).
+Download the appropriate **unsigned development preview artifact** from the successful [Native desktop build workflow](https://github.com/sidalikharef/routerune/actions/workflows/native-desktop.yml) and extract it to a fresh folder. Each preview contains the exact x86-64 native executable, project logo, license, this documentation, `build-info.json` with the checked-out Git revision, and `SHA256SUMS`. This is not a signed release. Verify checksums against the CI artifact before use; a checksum by itself does not establish who produced a binary. On Linux run `sha256sum -c SHA256SUMS`; on Windows compare `Get-FileHash -Algorithm SHA256 .\routerune-desktop.exe` to its entry in `SHA256SUMS`. Never substitute a public relay or game config while testing. On Fedora install the distribution's normal GTK and indicator runtime libraries; for building the tray version, these official Fedora packages are relevant: [gtk3-devel](https://packages.fedoraproject.org/pkgs/gtk3/gtk3-devel/), [libappindicator-gtk3-devel](https://packages.fedoraproject.org/pkgs/libappindicator/libappindicator-gtk3-devel/), or [libayatana-appindicator-gtk3-devel](https://packages.fedoraproject.org/pkgs/libayatana-appindicator/libayatana-appindicator-gtk3-devel/). GNOME may require an AppIndicator extension. Other normal OpenGL/Wayland/X11 compile dependencies may be needed. Build locally with `cargo build --locked --release` from this directory for your distro's ABI. The no-tray fallback is `cargo build --locked --release --no-default-features --features gui`. Set executable permissions on an extracted Linux binary (`chmod +x routerune-desktop`) for portable use. For an optional normal application-menu launcher with the RouteRune logo, run these from the verified extracted Linux preview as your ordinary user (requires the system Python 3.11+; no extra Python dependencies):
+
+```sh
+python3 install-linux.py install
+```
+
+The helper verifies the fixed bundle file list and copies it only to `${XDG_DATA_HOME:-$HOME/.local/share}/routerune-preview`, then adds `applications/cc.sidalikharef.RouteRune.desktop`. It never requests sudo, installs system prerequisites, edits VPN profiles, creates services, or enables autostart. Existing installation/launcher files are not overwritten. When updating, first disconnect any managed tunnel, quit RouteRune and uninstall the previous unchanged bundle:
+
+```sh
+python3 "${XDG_DATA_HOME:-$HOME/.local/share}/routerune-preview/install-linux.py" uninstall
+```
+
+Then verify and install the new extracted bundle. The uninstaller refuses modified/unknown files instead of deleting personal data. Wayland window app ID matches the desktop entry; actual GNOME app-menu and tray behavior still require a real desktop session.
 
 For Windows use the unsigned portable preview executable from the Windows artifact. No RouteRune MSI installer, Authenticode signature or auto-updater exists. Keep RouteRune itself unprivileged.
 
-The application creates no system configuration, services or autostart entries. User-level desktop launching and packaging are separate from actual networking.
+The application creates no system configuration, services or autostart entries. The optional verified user-local launcher is separate from actual networking; no public binary release exists yet.
 
 ## Future authenticated helper boundary
 
