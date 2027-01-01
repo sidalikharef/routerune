@@ -1,6 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod comparison_csv_ui;
 mod connection_diagnostics_ui;
+mod dry_run_plan_ui;
 mod guided_capture_ui;
 mod latency_journal_ui;
 mod observation_chart_ui;
@@ -311,9 +312,7 @@ impl App {
             ui.label(RichText::new(&self.notice).small().color(MUTED));
         }
         if let Some(p) = &self.result {
-            ui.label(format!("Plan only • {} steps", p.steps.len()));
-            ui.label(format!("Namespace: {}", p.namespace));
-            ui.label(format!("Interface: {}", p.interface));
+            dry_run_plan_ui::render(ui, p);
         }
     }
     fn updates(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
