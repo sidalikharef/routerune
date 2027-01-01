@@ -106,6 +106,9 @@ impl App {
         visuals.widgets.active.bg_fill = Color32::from_rgb(36, 78, 70);
         visuals.widgets.noninteractive.bg_fill = CARD;
         ctx.set_visuals(visuals);
+        // Bound keyboard zoom to the same session-only readable presets.
+        ctx.options_mut(|options| options.zoom_with_keyboard = false);
+        ctx.set_zoom_factor(1.0);
         ctx.style_mut(|style| {
             style.animation_time = 0.0;
             style.spacing.item_spacing = egui::vec2(8.0, 9.0);
@@ -407,47 +410,63 @@ impl App {
             self.tunnel_ui.quit_notice();
         }
     }
-    // Shared real render path; tests render without running OS discovery.
-    fn render_main(&mut self, ctx: &egui::Context) {
-        egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(NAVY).inner_margin(14))
+    fn display_shortcuts(ctx: &egui::Context) {
+        let current = ctx.zoom_factor();
+        let next = ctx.input_mut(|input| {
+            if input.consume_key(egui::Modifiers::CTRL, egui::Key::Num0) {
+                Some(1.0)
+            } else if input.consume_key(egui::Modifiers::CTRL, egui::Key::Plus)
+                || input.consume_key(egui::Modifiers::CTRL, egui::Key::Equals)
+            {
+                Some(if current < 1.14 { 1.15 } else { 1.30 })
+            } else if input.consume_key(egui::Modifiers::CTRL, egui::Key::Minus) {
+                Some(if current > 1.16 { 1.15 } else { 1.0 })
+            } else {
+                None
+            }
+        });
+        if let Some(scale) = next {
+            ctx.set_zoom_factor(scale);
+        }
+    }
+
+    fn display_menu(ui: &mut egui::Ui) {
+        let current = ui.ctx().zoom_factor();
+        ui.menu_button(format!("Aa {:.0}%", current * 100.0), |ui| {
+            ui.label(RichText::new("Display size · this session").strong());
+            for (scale, label) in [
+                (1.0, "100% · Standard"),
+                (1.15, "115% · Larger"),
+                (1.30, "130% · Largest"),
+            ] {
+                if ui
+                    .selectable_label((current - scale).abs() < 0.01, label)
+                    .clicked()
+                {
+                    ui.ctx().set_zoom_factor(scale);
+                    ui.close_menu();
+                }
+            }
+            ui.separator();
+            if ui.button("Reset display size · Ctrl+0").clicked() {
+                ui.ctx().set_zoom_factor(1.0);
+                ui.close_menu();
+            }
+            ui.label(
+                RichText::new("Ctrl + / − adjusts size. Alt+1/2/3 switches Connect workspaces.")
+                    .small()
+                    .color(MUTED),
+            );
+        })
+        .response
+        .on_hover_text("Display size and keyboard shortcuts");
+    }
+
+    fn render_footer(&mut self, ctx: &egui::Context) {
+        // Reserve actual wrapped footer height, rather than estimating it.
+        egui::TopBottomPanel::bottom("app-footer")
+            .frame(egui::Frame::new().fill(NAVY).inner_margin(egui::Margin::symmetric(12, 6)))
             .show(ctx, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    if let Some(logo) = &self.logo {
-                        ui.add(egui::Image::new((logo.id(), egui::vec2(40.0, 40.0))));
-                    }
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new("RouteRune").size(22.0).color(PAPER).strong());
-                        ui.label(RichText::new("LOCAL-FIRST NETWORK TOOLS").size(10.0).color(MINT).strong());
-                    });
-                });
-                ui.add_space(4.0);
-                ui.horizontal_wrapped(|ui| {
-                    if ui.selectable_value(&mut self.tab, Tab::Connect, "Connect").clicked() {
-                        self.workspace = ConnectWorkspace::Connection;
-                    }
-                    ui.selectable_value(&mut self.tab, Tab::Updates, "Subscribe");
-                    ui.selectable_value(&mut self.tab, Tab::Contact, "Contact us");
-                });
-                if self.tab == Tab::Connect {
-                    self.workspace_navigation(ui);
-                }
-                if self.tunnel_ui.blocks_quit() && (self.tab != Tab::Connect || self.workspace != ConnectWorkspace::Connection) {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new("Managed profile · recovery in Connection").small().strong().color(WARN));
-                        if ui.button("Connection controls").clicked() { self.return_to_connection(); }
-                    });
-                }
-                ui.separator();
-                let footer = if self.tray_ready { 88.0 } else { 49.0 };
-                let height = (ui.available_height() - footer).max(80.0);
-                egui::ScrollArea::vertical().id_salt((self.tab, self.workspace)).auto_shrink([false, false]).max_height(height).show(ui, |ui| {
-                    match self.tab {
-                        Tab::Connect => self.connect(ui, ctx),
-                        Tab::Updates => self.updates(ui, ctx),
-                        Tab::Contact => Self::contact(ui),
-                    }
-                });
                 ui.separator();
                 if self.tray_ready {
                     ui.checkbox(&mut self.tray_verified, "The tray icon is visible");
@@ -461,8 +480,88 @@ impl App {
                     if ui.button("Quit").clicked() {
                         ctx.send_viewport_cmd(ViewportCommand::Close);
                     }
-                    ui.label(RichText::new("FREE · DEVELOPMENT PREVIEW").small().color(MUTED));
+                    ui.label(RichText::new(if ui.available_width() < 145.0 { "FREE · PREVIEW" } else { "FREE · DEVELOPMENT PREVIEW" }).small().color(MUTED));
                 });
+            });
+    }
+    // Shared real render path; tests render without running OS discovery.
+    fn render_main(&mut self, ctx: &egui::Context) {
+        Self::display_shortcuts(ctx);
+        self.render_footer(ctx);
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(NAVY).inner_margin(14))
+            .show(ctx, |ui| {
+                let header_wide = ui.available_width() >= 300.0;
+                ui.horizontal_wrapped(|ui| {
+                    if header_wide {
+                        if let Some(logo) = &self.logo {
+                            ui.add(egui::Image::new((logo.id(), egui::vec2(40.0, 40.0))));
+                        }
+                    }
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new("RouteRune").size(22.0).color(PAPER).strong());
+                        ui.label(
+                            RichText::new("LOCAL-FIRST NETWORK TOOLS")
+                                .size(10.0)
+                                .color(MINT)
+                                .strong(),
+                        );
+                    });
+                    Self::display_menu(ui);
+                });
+                ui.scope(|ui| {
+                    if !header_wide {
+                        ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+                        ui.spacing_mut().button_padding = egui::vec2(5.0, 3.0);
+                        ui.spacing_mut().interact_size.y = 24.0;
+                    } else {
+                        ui.add_space(4.0);
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        if ui
+                            .selectable_value(&mut self.tab, Tab::Connect, "Connect")
+                            .clicked()
+                        {
+                            self.workspace = ConnectWorkspace::Connection;
+                        }
+                        ui.selectable_value(&mut self.tab, Tab::Updates, "Subscribe");
+                        ui.selectable_value(&mut self.tab, Tab::Contact, "Contact us");
+                    });
+                    if self.tab == Tab::Connect {
+                        self.workspace_navigation(ui);
+                    }
+                    if self.tunnel_ui.blocks_quit()
+                        && (self.tab != Tab::Connect
+                            || self.workspace != ConnectWorkspace::Connection)
+                    {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                RichText::new(if header_wide {
+                                    "Managed profile · recovery in Connection"
+                                } else {
+                                    "Managed profile"
+                                })
+                                .small()
+                                .strong()
+                                .color(WARN),
+                            );
+                            if ui.button("Connection controls").clicked() {
+                                self.return_to_connection();
+                            }
+                        });
+                    }
+                });
+                ui.separator();
+                let height = ui.available_height().max(1.0);
+                egui::ScrollArea::vertical()
+                    .id_salt((self.tab, self.workspace))
+                    .auto_shrink([false, false])
+                    .max_height(height)
+                    .show(ui, |ui| match self.tab {
+                        Tab::Connect => self.connect(ui, ctx),
+                        Tab::Updates => self.updates(ui, ctx),
+                        Tab::Contact => Self::contact(ui),
+                    });
             });
     }
 }
@@ -722,6 +821,7 @@ mod workspace_tests {
             assert_eq!(app.tunnel_ui.fixture_readiness(), (true, true, true));
             // Simulate visible tray controls without creating a real tray.
             app.tray_ready = true;
+            let _ = draw(&ctx, &mut app, size, vec![]);
             let f = draw(&ctx, &mut app, size, vec![]);
             for label in ["Hide to tray", "Quit"] {
                 let pos = text_pos(&f, label).expect("tray footer control");
@@ -750,5 +850,170 @@ mod workspace_tests {
         app.handle_blocked_close(&ctx, true);
         assert_eq!(app.workspace, ConnectWorkspace::Connection);
         assert!(app.tunnel_ui.blocks_quit());
+    }
+    fn visible_text_pos(
+        frame: &egui::FullOutput,
+        wanted: &str,
+        size: egui::Vec2,
+    ) -> Option<egui::Pos2> {
+        fn find(shape: &egui::Shape, wanted: &str) -> Option<egui::Pos2> {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text() == wanted => {
+                    Some(t.pos + t.galley.rect.center().to_vec2())
+                }
+                egui::Shape::Vec(items) => items.iter().find_map(|s| find(s, wanted)),
+                _ => None,
+            }
+        }
+        frame.shapes.iter().find_map(|s| {
+            find(&s.shape, wanted).filter(|pos| {
+                (wanted != "Connect" || s.clip_rect.min.y > 40.0)
+                    && s.clip_rect.contains(*pos)
+                    && pos.x > 0.0
+                    && pos.x < size.x
+                    && pos.y > 0.0
+                    && pos.y < size.y
+            })
+        })
+    }
+    fn scroll_to_control(ctx: &egui::Context, app: &mut App, size: egui::Vec2, label: &str) {
+        let mut f = draw(ctx, app, size, vec![]);
+        // Scroll through the actual central content, never the control itself.
+        let pos = egui::pos2(size.x / 2.0, size.y / 2.0 + 8.0);
+        for delta in [
+            -95.0, -95.0, -95.0, -95.0, -95.0, -95.0, -95.0, -95.0, 70.0, 70.0, 70.0, 70.0, 70.0,
+            70.0,
+        ] {
+            if visible_text_pos(&f, label, size).is_some() {
+                return;
+            }
+            let _ = draw(
+                ctx,
+                app,
+                size,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, delta),
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+            for _ in 0..12 {
+                f = draw(ctx, app, size, vec![]);
+            }
+        }
+        assert!(
+            visible_text_pos(&f, label, size).is_some(),
+            "{label} unreachable at {size:?}"
+        );
+    }
+    #[test]
+    fn display_presets_and_reset_preserve_recovery_at_scaled_compact_viewports() {
+        for physical in [egui::vec2(340.0, 430.0), egui::vec2(390.0, 560.0)] {
+            let ctx = egui::Context::default();
+            let mut app = App::new(&ctx);
+            app.tray_ready = true;
+            app.tunnel_ui.fixture_uncertain_session();
+            app.ping_ui.fixture_draft("accessible retained draft");
+            app.workspace = ConnectWorkspace::Compare;
+            let _ = draw(&ctx, &mut app, physical, vec![]);
+            let f = draw(&ctx, &mut app, physical, vec![]);
+            let f = click(&ctx, &mut app, physical, &f, "Aa 100%");
+            let _ = click(&ctx, &mut app, physical, &f, "130% · Largest");
+            let logical = physical / 1.3;
+            let _ = draw(&ctx, &mut app, logical, vec![]);
+            let f = draw(&ctx, &mut app, logical, vec![]);
+            assert!((ctx.zoom_factor() - 1.3).abs() < 0.001);
+            for label in [
+                "Aa 130%",
+                "Connection",
+                "Compare",
+                "Relay plan",
+                "Connection controls",
+                "Quit",
+                "Hide to tray",
+            ] {
+                assert!(
+                    visible_text_pos(&f, label, logical).is_some(),
+                    "{label} hidden at {logical:?}; position {:?}; tab {:?}; workspace {:?}",
+                    text_pos(&f, label),
+                    app.tab,
+                    app.workspace
+                );
+            }
+            let _ = click(&ctx, &mut app, logical, &f, "Connection controls");
+            assert_eq!(app.workspace, ConnectWorkspace::Connection);
+            assert!(app.tunnel_ui.blocks_quit());
+            scroll_to_control(&ctx, &mut app, logical, "Disconnect");
+            assert!(app.tunnel_ui.blocks_quit(), "scrolling must not disconnect");
+            let _ = draw(
+                &ctx,
+                &mut app,
+                logical,
+                vec![egui::Event::Key {
+                    key: egui::Key::Num0,
+                    physical_key: Some(egui::Key::Num0),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::CTRL,
+                }],
+            );
+            let _ = draw(&ctx, &mut app, physical, vec![]);
+            let f = draw(&ctx, &mut app, physical, vec![]);
+            assert!((ctx.zoom_factor() - 1.0).abs() < 0.001);
+            assert!(visible_text_pos(&f, "Aa 100%", physical).is_some());
+            assert_eq!(
+                app.ping_ui.fixture_draft_values(),
+                ("accessible retained draft", "71 72 73")
+            );
+            assert!(app.tunnel_ui.blocks_quit());
+        }
+    }
+    #[test]
+    fn larger_preset_keeps_connect_reachable_without_changing_consent() {
+        let ctx = egui::Context::default();
+        let physical = egui::vec2(340.0, 430.0);
+        let mut app = App::new(&ctx);
+        app.tunnel_ui.fixture_ready_session();
+        let _ = draw(&ctx, &mut app, physical, vec![]);
+        let f = draw(&ctx, &mut app, physical, vec![]);
+        let f = click(&ctx, &mut app, physical, &f, "Aa 100%");
+        let _ = click(&ctx, &mut app, physical, &f, "115% · Larger");
+        let logical = physical / 1.15;
+        let _ = draw(&ctx, &mut app, logical, vec![]);
+        let f = draw(&ctx, &mut app, logical, vec![]);
+        assert!((ctx.zoom_factor() - 1.15).abs() < 0.001);
+        assert!(visible_text_pos(&f, "Aa 115%", logical).is_some());
+        // Distinct from the top Connect tab: the local authorization checkbox
+        // remains reachable in the connection card at the scaled viewport.
+        scroll_to_control(
+            &ctx,
+            &mut app,
+            logical,
+            "I authorize this profile and accept system-wide routing changes.",
+        );
+        scroll_to_control(&ctx, &mut app, logical, "Connect");
+        assert_eq!(app.tunnel_ui.fixture_readiness(), (true, true, true));
+        let f = draw(&ctx, &mut app, logical, vec![]);
+        let f = click(&ctx, &mut app, logical, &f, "Aa 115%");
+        let _ = click(&ctx, &mut app, logical, &f, "Reset display size · Ctrl+0");
+        let _ = draw(&ctx, &mut app, physical, vec![]);
+        assert!((ctx.zoom_factor() - 1.0).abs() < 0.001);
+        let key = |key| egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::CTRL,
+        };
+        let _ = draw(&ctx, &mut app, physical, vec![key(egui::Key::Equals)]);
+        let _ = draw(&ctx, &mut app, logical, vec![]);
+        assert!((ctx.zoom_factor() - 1.15).abs() < 0.001);
+        let _ = draw(&ctx, &mut app, logical, vec![key(egui::Key::Minus)]);
+        let _ = draw(&ctx, &mut app, physical, vec![]);
+        assert!((ctx.zoom_factor() - 1.0).abs() < 0.001);
+        assert_eq!(app.tunnel_ui.fixture_readiness(), (true, true, true));
     }
 }
