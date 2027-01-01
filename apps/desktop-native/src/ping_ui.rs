@@ -1,4 +1,5 @@
 use crate::{
+    comparison_csv_ui::CsvImportUi,
     guided_capture_ui::GuidedUi,
     latency_journal_ui::{session_chart, JournalUi},
     CARD, MINT, MUTED, PAPER, WARN,
@@ -16,6 +17,7 @@ pub struct PingUi {
     disconnected: bool,
     journal: JournalUi,
     guided: GuidedUi,
+    csv_import: CsvImportUi,
     capture_applied: bool,
 }
 
@@ -77,6 +79,8 @@ impl PingUi {
         // The existing connection-problem flag remains conservative.
         self.comparable = false;
         self.journal.reset_current();
+        self.guided.invalidate_replace();
+        self.csv_import.invalidate_replace();
         self.capture_applied = true;
     }
     pub fn render(&mut self, ui: &mut egui::Ui) {
@@ -112,8 +116,14 @@ impl PingUi {
         if let Some(rounds) = self.guided.render(ui, existing_draft) {
             self.apply_capture(rounds);
         }
+        let existing_draft = [&self.before, &self.tunnel, &self.after]
+            .iter()
+            .any(|r| !r.trim().is_empty());
+        if let Some(rounds) = self.csv_import.render(ui, existing_draft) {
+            self.apply_capture(rounds);
+        }
         if self.capture_applied {
-            ui.label(RichText::new("Captured readings copied below. Review comparable conditions and any connection problem before saving.").small().color(MINT));
+            ui.label(RichText::new("Readings copied below. Review comparable conditions and any connection problem before saving.").small().color(MINT));
         }
 
         for (label, raw) in [
@@ -125,6 +135,7 @@ impl PingUi {
                 self.comparable = false;
                 self.journal.changed();
                 self.guided.invalidate_replace();
+                self.csv_import.invalidate_replace();
                 self.capture_applied = false;
             }
         }
@@ -251,6 +262,7 @@ impl PingUi {
             self.disconnected = false;
             self.journal.reset_current();
             self.guided.invalidate_replace();
+            self.csv_import.invalidate_replace();
             self.capture_applied = false;
         }
         self.journal.history(ui);
@@ -342,7 +354,7 @@ mod tests {
         assert!(ui.disconnected);
         assert!(!ui.comparable);
         let frame = painted(&mut ui);
-        assert!(frame.contains("Captured readings copied below."));
+        assert!(frame.contains("Readings copied below."));
         assert!(!frame.contains("Save locally"));
         ui.comparable = true;
         let frame = painted(&mut ui);

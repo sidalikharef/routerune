@@ -1,4 +1,5 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+mod comparison_csv_ui;
 mod connection_diagnostics_ui;
 mod guided_capture_ui;
 mod latency_journal_ui;

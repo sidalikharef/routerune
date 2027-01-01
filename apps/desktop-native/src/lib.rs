@@ -1,4 +1,5 @@
 pub mod build_identity;
+pub mod comparison_csv;
 pub mod connection_diagnostics;
 pub mod latency_journal;
 pub mod manual_capture;
