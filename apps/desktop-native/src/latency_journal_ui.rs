@@ -2,8 +2,8 @@ use crate::{MINT, MUTED, PAPER, WARN};
 use eframe::egui::{self, RichText};
 use routerune_desktop_native::{
     latency_journal::{
-        portable_json, redacted_report, GameTag, Journal, PortableReview, RegionTag, Session,
-        MAX_SESSIONS, PORTABLE_MAX_BYTES,
+        portable_json, redacted_report, ClearReview, DeleteReview, GameTag, Journal,
+        PortableReview, RegionTag, Session, MAX_SESSIONS, PORTABLE_MAX_BYTES,
     },
     ping_compare::{Comparison, Stats, Verdict},
 };
@@ -12,11 +12,12 @@ use routerune_desktop_native::{
 pub struct JournalUi {
     game: GameTag,
     region: RegionTag,
-    saved_current: bool,
+    saved_current: Option<Session>,
     sessions: Vec<Session>,
     loaded: bool,
     notice: String,
-    confirm_clear: bool,
+    confirm_clear: Option<ClearReview>,
+    delete_review: Option<DeleteReview>,
     filter_game: Option<GameTag>,
     filter_region: Option<RegionTag>,
     portable_text: String,
@@ -33,10 +34,17 @@ impl JournalUi {
     }
     #[cfg(test)]
     pub(crate) fn fixture_mark_saved(&mut self) {
-        self.saved_current = true;
+        self.saved_current = Some(
+            Session::now(
+                crate::latency_journal_ui::tests::sample_comparison(),
+                GameTag::Private,
+                RegionTag::Private,
+            )
+            .unwrap(),
+        );
     }
     pub(crate) fn current_saved(&self) -> bool {
-        self.saved_current
+        self.saved_current.is_some()
     }
     pub(crate) fn has_pending_paste(&self) -> bool {
         !self.portable_text.trim().is_empty()
@@ -47,12 +55,12 @@ impl JournalUi {
         self.portable_notice.clear();
     }
     pub fn changed(&mut self) {
-        self.saved_current = false;
+        self.saved_current = None;
     }
     pub fn reset_current(&mut self) {
         self.game = GameTag::Private;
         self.region = RegionTag::Private;
-        self.saved_current = false;
+        self.saved_current = None;
     }
     fn store(&self) -> Result<Journal, String> {
         #[cfg(test)]
@@ -103,8 +111,8 @@ impl JournalUi {
         ui.horizontal_wrapped(|ui| {
             if ui
                 .add_enabled(
-                    !self.saved_current,
-                    egui::Button::new(if self.saved_current {
+                    !self.current_saved(),
+                    egui::Button::new(if self.current_saved() {
                         "Saved locally"
                     } else {
                         "Save locally"
@@ -112,22 +120,25 @@ impl JournalUi {
                 )
                 .clicked()
             {
-                match self
-                    .session(c)
-                    .and_then(|session| self.store()?.save(session))
-                {
-                    Ok(sessions) => {
+                match self.session(c).and_then(|session| {
+                    self.store()?
+                        .save(session)
+                        .map(|sessions| (session, sessions))
+                }) {
+                    Ok((session, sessions)) => {
                         self.sessions = sessions;
                         self.loaded = true;
-                        self.saved_current = true;
-                        self.confirm_clear = false;
+                        self.saved_current = Some(session);
+                        self.confirm_clear = None;
+                        self.delete_review = None;
                         self.invalidate_portable_review();
                         self.notice = "Comparison saved on this device.".into();
                     }
                     Err(e) => {
                         self.loaded = false;
                         self.sessions.clear();
-                        self.confirm_clear = false;
+                        self.confirm_clear = None;
+                        self.delete_review = None;
                         self.invalidate_portable_review();
                         self.notice = e;
                     }
@@ -145,6 +156,90 @@ impl JournalUi {
         });
     }
 
+    fn reconcile_saved_current(&mut self) {
+        if self
+            .saved_current
+            .is_some_and(|session| !self.sessions.contains(&session))
+        {
+            self.saved_current = None;
+        }
+    }
+    fn review_entry_deletion(&mut self, index: usize) {
+        self.confirm_clear = None;
+        self.delete_review = None;
+        match self
+            .store()
+            .and_then(|journal| journal.review_delete(&self.sessions, index))
+        {
+            Ok(review) => self.delete_review = Some(review),
+            Err(error) => {
+                self.notice = error;
+                self.loaded = false;
+                self.sessions.clear();
+                self.invalidate_portable_review();
+            }
+        }
+    }
+    fn confirm_entry_deletion(&mut self) {
+        let Some(review) = self.delete_review.take() else {
+            return;
+        };
+        let result = self
+            .store()
+            .and_then(|journal| journal.delete_reviewed(review));
+        self.invalidate_portable_review();
+        match result {
+            Ok(sessions) => {
+                self.sessions = sessions;
+                self.loaded = true;
+                self.reconcile_saved_current();
+                self.notice = "Selected saved comparison removed. Other entries and current readings retained.".into();
+            }
+            Err(error) => {
+                self.sessions.clear();
+                self.loaded = false;
+                self.notice = error;
+            }
+        }
+    }
+    fn review_clear_all(&mut self) {
+        self.delete_review = None;
+        self.confirm_clear = None;
+        match self
+            .store()
+            .and_then(|journal| journal.review_clear(&self.sessions))
+        {
+            Ok(review) => self.confirm_clear = Some(review),
+            Err(error) => {
+                self.notice = error;
+                self.loaded = false;
+                self.sessions.clear();
+                self.invalidate_portable_review();
+            }
+        }
+    }
+    fn confirm_clear_all(&mut self) {
+        let Some(review) = self.confirm_clear.take() else {
+            return;
+        };
+        let result = self
+            .store()
+            .and_then(|journal| journal.clear_reviewed(review));
+        self.delete_review = None;
+        self.invalidate_portable_review();
+        self.notice = match result {
+            Ok(()) => {
+                self.sessions.clear();
+                self.saved_current = None;
+                "Local comparisons deleted.".into()
+            }
+            Err(error) => {
+                self.sessions.clear();
+                self.loaded = false;
+                error
+            }
+        };
+    }
     fn invalidate_portable_review(&mut self) {
         if self.portable_review.take().is_some() {
             self.portable_notice = "Review cleared; review the portable comparisons again.".into();
@@ -207,12 +302,15 @@ impl JournalUi {
                     ui.checkbox(&mut self.portable_confirmed, "These are my authorized manual observations; append the new comparisons.");
                     if ui.add_enabled(self.portable_confirmed, egui::Button::new("Merge portable journal")).clicked() {
                         let merged = self.store().and_then(|journal| journal.merge_portable(review));
+                        self.delete_review = None;
+                        self.confirm_clear = None;
                         self.invalidate_portable_review();
                         match merged {
                             Ok(sessions) => {
                                 self.sessions = sessions;
                                 self.loaded = true;
-                                self.confirm_clear = false;
+                                self.reconcile_saved_current();
+                                self.confirm_clear = None;
                                 self.portable_text.clear();
                                 self.portable_notice = "Portable comparisons appended. Existing entries retained.".into();
                             }
@@ -233,6 +331,7 @@ impl JournalUi {
     }
 
     fn filters(&mut self, ui: &mut egui::Ui) {
+        let old = (self.filter_game, self.filter_region);
         ui.label(
             RichText::new("FILTER SAVED SESSIONS")
                 .small()
@@ -273,6 +372,10 @@ impl JournalUi {
             self.filter_game = None;
             self.filter_region = None;
         }
+        if old != (self.filter_game, self.filter_region) {
+            self.delete_review = None;
+            self.confirm_clear = None;
+        }
     }
     fn visible_sessions(&self) -> Vec<(usize, Session)> {
         self.sessions
@@ -289,17 +392,19 @@ impl JournalUi {
         let history = ui.collapsing("Saved local comparisons", |ui| {
             ui.label(RichText::new("Optional device-only journal · no account, sync or telemetry. Copy uses your clipboard; share only if you choose.").small().color(MUTED));
             if ui.button(if self.loaded { "Refresh saved history" } else { "Load saved history" }).clicked() {
+                self.delete_review = None;
                 match self.store().and_then(|journal| journal.load()) {
                     Ok(sessions) => {
                         self.sessions = sessions;
                         self.loaded = true;
-                        self.confirm_clear = false;
+                        self.reconcile_saved_current();
+                        self.confirm_clear = None;
                         self.notice = "Local history loaded.".into();
                     }
                     Err(e) => {
                         self.sessions.clear();
                         self.loaded = false;
-                        self.confirm_clear = false;
+                        self.confirm_clear = None;
                         self.notice = e;
                     }
                 }
@@ -319,30 +424,17 @@ impl JournalUi {
                             };
                         }
                         if ui.button("Clear saved history").clicked() {
-                            self.confirm_clear = true;
+                            self.review_clear_all();
                         }
                     });
-                    if self.confirm_clear {
-                        ui.label(RichText::new("Delete EVERY saved comparison on this device? This does not alter profiles or the current readings. Copy a report first if you want to keep it.").small().color(WARN));
+                    if let Some(review) = &self.confirm_clear {
+                        ui.label(RichText::new(format!("Delete ALL {} reviewed saved comparisons on this device? This does not alter the current readings. Copy a report first if you want to keep them.", review.count())).small().color(WARN));
                         ui.horizontal_wrapped(|ui| {
                             if ui.button("Delete all saved comparisons").clicked() {
-                                self.notice = match self.store().and_then(|journal| journal.clear()) {
-                                    Ok(()) => {
-                                        self.sessions.clear();
-                                        self.saved_current = false;
-                                        "Local comparisons deleted.".into()
-                                    }
-                                    Err(e) => {
-                                        self.sessions.clear();
-                                        self.loaded = false;
-                                        e
-                                    }
-                                };
-                                self.confirm_clear = false;
-                                self.invalidate_portable_review();
+                                self.confirm_clear_all();
                             }
                             if ui.button("Cancel").clicked() {
-                                self.confirm_clear = false;
+                                self.confirm_clear = None;
                             }
                         });
                     }
@@ -360,6 +452,7 @@ impl JournalUi {
                         };
                     }
                     for (rank, (i, session)) in visible.iter().enumerate() {
+                        if !self.loaded || self.sessions.get(*i) != Some(session) { break; }
                         // The journal validates each record before making it
                         // visible; nevertheless fail closed if state changes.
                         let Ok(c) = session.comparison() else { continue; };
@@ -379,6 +472,20 @@ impl JournalUi {
                             egui::CollapsingHeader::new("Three-round chart")
                                 .default_open(rank == 0)
                                 .show(ui, |ui| session_chart(ui, c));
+                            if ui.button(format!("Remove entry #{}", i + 1)).clicked() {
+                                self.review_entry_deletion(*i);
+                            }
+                            if self.delete_review.as_ref().is_some_and(|review| review.index() == *i && review.session() == *session) {
+                                ui.label(RichText::new("Delete only this saved comparison? Other entries, raw draft and profiles are unchanged.").small().color(WARN));
+                                ui.horizontal_wrapped(|ui| {
+                                    if ui.button("Confirm delete this entry").clicked() {
+                                        self.confirm_entry_deletion();
+                                    }
+                                    if ui.button("Cancel entry deletion").clicked() {
+                                        self.delete_review = None;
+                                    }
+                                });
+                            }
                             ui.collapsing("Details and report", |ui| {
                                 if let Ok(summary) = session.summary() {
                                     ui.label(RichText::new(summary).small());
@@ -638,6 +745,29 @@ mod tests {
         );
         let frame = click(&ctx, &mut ui, c, &frame, "Clear saved history", &mut time);
         assert_eq!(store.load().unwrap().len(), 1, "confirmation is required");
+        let added = Session::now(
+            sample_comparison(),
+            GameTag::Valorant,
+            RegionTag::AsiaPacific,
+        )
+        .unwrap();
+        store.save(added).unwrap();
+        let frame = click(
+            &ctx,
+            &mut ui,
+            c,
+            &frame,
+            "Delete all saved comparisons",
+            &mut time,
+        );
+        assert_eq!(
+            store.load().unwrap().len(),
+            2,
+            "stale clear cannot delete new entries"
+        );
+        assert!(!ui.loaded && ui.notice.contains("changed"));
+        let frame = click(&ctx, &mut ui, c, &frame, "Load saved history", &mut time);
+        let frame = click(&ctx, &mut ui, c, &frame, "Clear saved history", &mut time);
         let frame = click(
             &ctx,
             &mut ui,
@@ -649,7 +779,7 @@ mod tests {
         assert!(store.load().unwrap().is_empty());
         assert!(find_text(&frame, "Local comparisons deleted.").is_some());
     }
-    fn sample_comparison() -> Comparison {
+    pub(super) fn sample_comparison() -> Comparison {
         compare(
             "80 80 80 80 80 80 80 80 80 120",
             "60 60 60 60 60 60 60 60 60 100",
@@ -905,5 +1035,122 @@ mod tests {
                 && model.portable_review.is_none()
                 && !model.portable_confirmed
         );
+    }
+    #[test]
+    fn actual_entry_delete_confirm_cancel_stale_and_current_marker_preserve_other_records() {
+        let root = std::env::temp_dir().join(format!(
+            "routerune-native-entry-deletion-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+        let store = Journal::from_data_root(root).unwrap();
+        let old = Session::now(
+            sample_comparison(),
+            GameTag::CounterStrike2,
+            RegionTag::EuropeWest,
+        )
+        .unwrap();
+        store.save(old).unwrap();
+        let c = sample_comparison();
+        let mut model = JournalUi {
+            test_store: Some(store.clone()),
+            ..Default::default()
+        };
+        let ctx = egui::Context::default();
+        let mut time = 0.1;
+        let _ = draw(&ctx, &mut model, c, 0.0, vec![]);
+        let f = draw(&ctx, &mut model, c, time, vec![]);
+        let f = click(&ctx, &mut model, c, &f, "Save locally", &mut time);
+        let current = store.load().unwrap()[0];
+        assert_ne!(old, current);
+        assert!(model.current_saved());
+        let f = click(
+            &ctx,
+            &mut model,
+            c,
+            &f,
+            "Saved local comparisons",
+            &mut time,
+        );
+        let f = click(&ctx, &mut model, c, &f, "Remove entry #2", &mut time);
+        assert_eq!(
+            store.load().unwrap(),
+            vec![current, old],
+            "review cannot delete"
+        );
+        let f = click(&ctx, &mut model, c, &f, "Cancel entry deletion", &mut time);
+        assert_eq!(store.load().unwrap(), vec![current, old]);
+        assert!(model.delete_review.is_none());
+        let f = click(&ctx, &mut model, c, &f, "Remove entry #2", &mut time);
+        let added = Session::now(c, GameTag::Valorant, RegionTag::AsiaPacific).unwrap();
+        store.save(added).unwrap();
+        let f = click(
+            &ctx,
+            &mut model,
+            c,
+            &f,
+            "Confirm delete this entry",
+            &mut time,
+        );
+        assert_eq!(
+            store.load().unwrap(),
+            vec![added, current, old],
+            "stale confirmation cannot delete any row"
+        );
+        assert!(!model.loaded && model.notice.contains("changed") && model.delete_review.is_none());
+        let _ = click(&ctx, &mut model, c, &f, "Load saved history", &mut time);
+        model.filter_game = Some(GameTag::CounterStrike2);
+        time += 0.3;
+        let f = draw(&ctx, &mut model, c, time, vec![]);
+        assert!(find_text(&f, "Remove entry #3").is_some());
+        assert!(
+            find_text(&f, "Remove entry #1").is_none()
+                && find_text(&f, "Remove entry #2").is_none()
+        );
+        let f = click(&ctx, &mut model, c, &f, "Remove entry #3", &mut time);
+        let f = click(&ctx, &mut model, c, &f, "Reset filters", &mut time);
+        assert!(
+            model.delete_review.is_none() && store.load().unwrap() == vec![added, current, old]
+        );
+        let f = click(&ctx, &mut model, c, &f, "Remove entry #3", &mut time);
+        let f = click(
+            &ctx,
+            &mut model,
+            c,
+            &f,
+            "Confirm delete this entry",
+            &mut time,
+        );
+        assert_eq!(store.load().unwrap(), vec![added, current]);
+        assert!(
+            model.current_saved(),
+            "unrelated deletion keeps current saved marker"
+        );
+        let f = click(&ctx, &mut model, c, &f, "Remove entry #2", &mut time);
+        let f = click(
+            &ctx,
+            &mut model,
+            c,
+            &f,
+            "Confirm delete this entry",
+            &mut time,
+        );
+        assert_eq!(store.load().unwrap(), vec![added]);
+        assert!(
+            !model.current_saved(),
+            "deleting exact current summary permits user to save draft again"
+        );
+        assert!(find_text(&f, "Save locally").is_some());
     }
 }
