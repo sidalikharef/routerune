@@ -37,7 +37,7 @@ a synthetic slower tunnel, not a performance claim.
 
 <table>
 <tr>
-<td align="center"><img src="assets/screenshots/connection.png" width="290" alt="Connection workspace, synthetic unconnected profile and explicit authorization"><br><strong>Local profile and consent</strong></td>
+<td align="center"><img src="assets/screenshots/connection.png" width="290" alt="Connection workspace, synthetic unconnected profile and explicit authorization"><br><strong>Local profile · consent required</strong></td>
 <td align="center"><img src="assets/screenshots/recovery.png" width="290" alt="Synthetic uncertain connection, recovery required and focused Disconnect control"><br><strong>Recovery control</strong></td>
 </tr>
 <tr>
@@ -45,6 +45,11 @@ a synthetic slower tunnel, not a performance claim.
 <td align="center"><img src="assets/screenshots/relay-plan.png" width="290" alt="Offline game route planner, direct route and no measured candidates"><br><strong>Offline relay planning</strong></td>
 </tr>
 </table>
+
+Additional synthetic action-state captures: [authorized but not connected](assets/screenshots/ready.png)
+and [operation pending with controls disabled](assets/screenshots/busy.png).
+The mint primary action appears only when its authorization and readiness
+gate is satisfied; pending or unavailable actions are neutral and inactive.
 
 See [build details and capture reproduction](apps/desktop-native/#offline-native-fixture-gallery).
 These captures do not substitute for physical Windows/Linux testing.

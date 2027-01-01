@@ -47,6 +47,13 @@ The Linux Connect tab now requests activation/deactivation of a **dedicated, use
 
 ### Connection diagnostics
 
+Connection actions use their existing readiness gate for both interaction
+and visual styling. Mint Connect is actionable only when the preflight and
+explicit authorization allow it; a disabled or pending action is visibly
+neutral with a readable label and cannot initiate an operation. Disconnect
+remains actionable for an uncertain managed profile unless another operation
+is pending. See the [offline fixture gallery](../../README.md#native-ui-gallery).
+
 A read-only local profile inspection stays eligible for Connect for at most five minutes. Idle expired or conflicting observations clear the previous authorization and optional verification choice; use Refresh, review the profile, then authorize again. Activation still performs its existing immediate OS checks. An active/uncertain managed session is untouched by idle preflight expiry, and the app never connects or probes automatically.
 
 The Connect tab opens on **Connection**. Use the always-visible secondary
