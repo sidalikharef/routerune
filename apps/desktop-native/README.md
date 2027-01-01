@@ -69,6 +69,16 @@ On review choose **Use captured readings**. Replacing existing pasted measuremen
 
 Open **Saved local comparisons**, load the journal, and use game/region tag filters to find relevant past tests. **Three-round chart** shows the exact saved median, p95 and sample count for direct-before, tunnel and direct-after, on a shared zero-based scale up to that session's highest p95. The chart opens on the first visible session; additional sessions expand individually. Its values are manual observations, not proof of latency improvement or a comparable trend across sessions. Optional tags do not verify matching server/mode/network conditions.
 
+For a shared-scale inspection of two saved records, expand **Review
+two saved runs** and explicitly select run A and B. Only distinct nonduplicate
+records with matching specified (not unspecified/Other) game and region tags
+and equal reading counts are offered. They keep their exact individual
+median/p95/sample counts and verdicts, with a common zero-based chart scale.
+Matching tags never verify matching conditions, and no cross-run delta,
+ranking, trend, recommendation or route change is produced. Selections are
+temporary and cleared on local journal refresh, filter change or mutation;
+the review never saves or exports any data.
+
 Choose **Copy visible redacted reports** to copy the currently filtered set, or the existing **Copy all redacted reports** for the full journal. Resetting filters only resets the view; no additional storage, raw readings, external traffic or automatic exports are introduced.
 
 ### Portable local journal backup / restore
