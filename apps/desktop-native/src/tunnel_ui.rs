@@ -4,7 +4,7 @@ use routerune_desktop_native::connection_diagnostics::{Diagnostics, Evidence, Re
 use routerune_desktop_native::nm_tunnel as tunnel;
 use routerune_desktop_native::nm_tunnel::{Discovery, Outcome, State};
 use routerune_desktop_native::tunnel_status::{
-    can_connect, needs_explicit_recovery, Operation, Proof,
+    connect_readiness, needs_explicit_recovery, ConnectReadiness, Operation, Proof,
 };
 #[cfg(target_os = "windows")]
 use routerune_desktop_native::win_tunnel as tunnel;
@@ -137,15 +137,18 @@ impl TunnelUi {
         self.diagnostics
             .recent_non_conflicting_scan(now, CONNECT_PREFLIGHT_MAX_AGE_SECONDS)
     }
+    fn connect_readiness_at(&self, now: Instant) -> ConnectReadiness {
+        connect_readiness(
+            self.discovery.as_ref(),
+            self.chosen.as_deref(),
+            self.consent,
+            self.busy,
+            self.owned.is_some(),
+            self.preflight_fresh_at(now),
+        )
+    }
     fn can_connect_at(&self, now: Instant) -> bool {
-        self.preflight_fresh_at(now)
-            && can_connect(
-                self.discovery.as_ref(),
-                self.chosen.as_deref(),
-                self.consent,
-                self.busy,
-                self.owned.is_some(),
-            )
+        self.connect_readiness_at(now).enabled()
     }
     fn can_connect(&self) -> bool {
         self.can_connect_at(Instant::now())
@@ -341,7 +344,7 @@ impl TunnelUi {
                     .is_some_and(|d| d.profiles.iter().any(|p| &p.uuid == id))
             }),
             consent: self.consent,
-            connect_enabled: self.can_connect_at(now),
+            connect_readiness: self.connect_readiness_at(now),
             operation: self.operation,
             evidence: Evidence::from_observed(&self.state, self.proof.as_ref(), now),
         }
@@ -453,9 +456,6 @@ impl TunnelUi {
         });
         let preflight_fresh = self.preflight_fresh_at(Instant::now());
         if let Some(d) = &self.discovery {
-            if !d.conflicting_tunnel && !preflight_fresh {
-                ui.label(RichText::new("Refresh the local profile inspection before authorizing or connecting (valid for 5 minutes).").small().color(WARN));
-            }
             ui.label(
                 RichText::new(format!(
                     "{} eligible manual-start profile(s)",
@@ -536,9 +536,19 @@ impl TunnelUi {
         .fill(MINT)
         .corner_radius(8)
         .min_size(egui::vec2(ui.available_width(), 42.0));
-        if ui.add_enabled(self.can_connect(), button).clicked() {
+        let readiness = self.connect_readiness_at(Instant::now());
+        if ui.add_enabled(readiness.enabled(), button).clicked() {
             self.start(ctx, Operation::Connect);
         }
+        // Re-evaluate after any input or operation in this frame; never claim
+        // success on the basis of an enabled button.
+        let readiness = self.connect_readiness_at(Instant::now());
+        ui.label(RichText::new("NEXT STEP").small().strong().color(MUTED));
+        ui.label(
+            RichText::new(readiness.guidance())
+                .small()
+                .color(if readiness.enabled() { MINT } else { WARN }),
+        );
         ui.add_space(4.0);
         let needs_setup = self
             .discovery
@@ -745,7 +755,7 @@ mod tests {
             managed: true,
             selected: true,
             consent: true,
-            connect_enabled: false,
+            connect_readiness: ConnectReadiness::Managed,
             operation: None,
             evidence: Evidence::from_observed(&ui.state, ui.proof.as_ref(), now),
         };
@@ -949,5 +959,174 @@ mod tests {
         let text = painted_text(&mut ui, 390.0);
         assert!(text.contains("Evidence expired"), "{text}");
         assert!(text.contains("Historical"), "{text}");
+    }
+    #[test]
+    fn actual_compact_connect_guidance_matches_every_prioritized_gate() {
+        use ConnectReadiness::*;
+        let profile = Profile {
+            uuid: "private-fixture-id".into(),
+            name: "Private fixture profile".into(),
+        };
+        let d = Discovery {
+            profiles: vec![profile],
+            conflicting_tunnel: false,
+            excluded_profiles: 0,
+        };
+        let empty = Discovery {
+            profiles: vec![],
+            conflicting_tunnel: false,
+            excluded_profiles: 0,
+        };
+        let excluded = Discovery {
+            excluded_profiles: 1,
+            ..empty.clone()
+        };
+        let conflict = Discovery {
+            conflicting_tunnel: true,
+            ..d.clone()
+        };
+        for (discovery, chosen, consent, busy, managed, stale, expected) in [
+            (
+                Some(d.clone()),
+                Some("private-fixture-id"),
+                true,
+                true,
+                true,
+                false,
+                Managed,
+            ),
+            (None, None, false, true, false, false, Busy),
+            (
+                None,
+                None,
+                false,
+                false,
+                false,
+                false,
+                InspectionUnavailable,
+            ),
+            (
+                Some(conflict.clone()),
+                None,
+                false,
+                false,
+                false,
+                false,
+                ConflictingTunnel,
+            ),
+            (
+                Some(empty.clone()),
+                None,
+                false,
+                false,
+                false,
+                false,
+                NoEligibleProfile,
+            ),
+            (
+                Some(excluded.clone()),
+                None,
+                false,
+                false,
+                false,
+                false,
+                ProfileSetupRequired,
+            ),
+            (
+                Some(d.clone()),
+                None,
+                false,
+                false,
+                false,
+                true,
+                StaleInspection,
+            ),
+            (
+                Some(d.clone()),
+                None,
+                false,
+                false,
+                false,
+                false,
+                SelectProfile,
+            ),
+            (
+                Some(d.clone()),
+                Some("invalid"),
+                true,
+                false,
+                false,
+                false,
+                SelectionUnavailable,
+            ),
+            (
+                Some(d.clone()),
+                Some("private-fixture-id"),
+                false,
+                false,
+                false,
+                false,
+                Authorize,
+            ),
+            (
+                Some(d.clone()),
+                Some("private-fixture-id"),
+                true,
+                false,
+                false,
+                false,
+                Ready,
+            ),
+        ] {
+            let now = Instant::now();
+            let mut model = TunnelUi {
+                discovery,
+                chosen: chosen.map(str::to_owned),
+                consent,
+                busy,
+                owned: managed.then(|| "private-fixture-id".to_owned()),
+                state: if managed {
+                    State::Unknown
+                } else {
+                    State::Disconnected
+                },
+                ..Default::default()
+            };
+            if let Some(d) = &model.discovery {
+                model.diagnostics.finished_scan(
+                    Some(d),
+                    if stale {
+                        now - Duration::from_secs(301)
+                    } else {
+                        now
+                    },
+                );
+            }
+            assert_eq!(model.connect_readiness_at(now), expected);
+            let report = model
+                .diagnostics
+                .redacted_report(model.readiness_at(now), now);
+            assert!(report.contains(expected.code()));
+            assert!(
+                !report.contains("private-fixture-id")
+                    && !report.contains("Private fixture profile")
+            );
+            for width in [260.0, 340.0, 390.0] {
+                let text = painted_text(&mut model, width);
+                if managed {
+                    assert!(
+                        text.contains("RECOVERY REQUIRED") && text.contains("Disconnect"),
+                        "{text}"
+                    );
+                    assert!(!text.contains("NEXT STEP"), "{text}");
+                } else {
+                    assert!(
+                        text.contains("NEXT STEP") && text.contains(expected.guidance()),
+                        "{expected:?} {text}"
+                    );
+                }
+                assert_eq!(model.can_connect(), expected.enabled());
+            }
+        }
     }
 }
