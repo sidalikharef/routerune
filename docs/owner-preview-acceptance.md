@@ -84,6 +84,7 @@ Check these before authorizing any profile; mark each pass, fail or not tested.
 | Check | Expected observation |
 | --- | --- |
 | Launch/identity | Opens at compact size, correct revision, no mandatory account |
+| Second ordinary launch | Static close-only guidance, no connection controls or discovery; original controller remains available |
 | Main navigation | Connect/Subscribe/Contact, Ctrl+1/2/3, no tunnel activation |
 | Secondary navigation | Alt+1/2/3, Compare Jump and Alt+4/5/6/7; drafts retained |
 | Readability | 100%, 115%, 130% presets, reset; remember/forget only explicitly |
