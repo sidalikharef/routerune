@@ -67,7 +67,7 @@ The addresses/interface names are examples, not discoverable RouteRune relays. C
 
 Do not use this tool with someone else's systems without authorization. For game optimization, identical real game destinations, verified path/egress and repeat measurement are needed; comparing separate relay endpoints cannot establish improvement.
 
-The operator-only Linux `benchmark-owned` command compares TCP connection times to the **same separately authorized owned test destination**, with direct → relay → direct rounds and a conservative direct fallback. See the [matched benchmark guide](docs/relay-deployment/README.md#matched-owned-target-tcp-benchmark-linux-operator-preview). It is not a gameplay RTT measurement and makes no routing changes.
+The operator-only Linux `benchmark-owned` command compares TCP connection times to the **same separately authorized owned test destination**, with direct → relay → direct rounds and a conservative direct fallback. See the [matched benchmark guide](docs/relay-deployment/README.md#matched-owned-target-tcp-benchmark-linux-operator-preview). It is not a gameplay RTT measurement and makes no routing changes. Optional `--redacted-json` emits one identifier-free aggregate report to stdout only after all three rounds complete; interactive prompts and status remain on stderr.
 
 ## Connection planning (dry-run)
 
