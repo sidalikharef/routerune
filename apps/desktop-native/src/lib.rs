@@ -1,6 +1,8 @@
 pub mod build_identity;
 pub mod comparison_csv;
 pub mod connection_diagnostics;
+mod dry_run_plan;
+pub use dry_run_plan::{parse_plan, Plan, PlanStep};
 pub mod latency_journal;
 pub mod manual_capture;
 pub mod nm_tunnel;
@@ -10,7 +12,6 @@ pub mod route_report;
 pub mod support_snapshot;
 pub mod tunnel_status;
 pub mod win_tunnel;
-use serde::Deserialize;
 use std::{
     io::Read,
     path::Path,
@@ -33,36 +34,12 @@ impl Action {
         }
     }
 }
-#[derive(Debug, Clone, Deserialize)]
-pub struct Plan {
-    pub version: u32,
-    pub action: String,
-    pub status: String,
-    pub connected: bool,
-    pub changes_applied: bool,
-    pub namespace: String,
-    pub interface: String,
-    pub steps: Vec<serde_json::Value>,
-}
 pub fn valid_relay_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 10
         && id
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-}
-pub fn parse_plan(bytes: &[u8], action: Action) -> Result<Plan, String> {
-    let plan: Plan = serde_json::from_slice(bytes)
-        .map_err(|_| "Helper output did not match the planning contract.".to_string())?;
-    if plan.version != 1
-        || plan.action != action.name()
-        || plan.status != "planned"
-        || plan.connected
-        || plan.changes_applied
-    {
-        return Err("Unexpected helper output; no connection state can be verified.".into());
-    }
-    Ok(plan)
 }
 pub fn preview(
     helper: &Path,
@@ -97,7 +74,7 @@ pub fn preview(
         let mut bytes = Vec::new();
         let result = stdout
             .by_ref()
-            .take(65537)
+            .take((dry_run_plan::MAX_PLAN_BYTES + 1) as u64)
             .read_to_end(&mut bytes)
             .map(|_| bytes);
         let _ = tx.send(result);
@@ -117,11 +94,8 @@ pub fn preview(
         .recv_timeout(Duration::from_secs(2))
         .map_err(|_| "Helper output stream did not finish.")?
         .map_err(|_| "Could not read plan.")?;
-    if bytes.len() > 65536 {
-        return Err("Plan exceeded the safe output limit.".into());
-    }
     let plan = parse_plan(&bytes, action)?;
-    if plan.namespace != format!("rr-{id}") || plan.interface != format!("rrwg{id}") {
+    if !plan.matches_id(id) {
         return Err("Helper plan does not match the selected relay identity.".into());
     }
     Ok(plan)
@@ -186,11 +160,10 @@ mod tests {
     }
     #[test]
     fn never_accept_false_connected_state() {
-        let json=br#"{"version":1,"action":"connect","status":"planned","connected":false,"changes_applied":false,"namespace":"rr-r1","interface":"rrwgr1","steps":[{}]}"#;
-        assert!(parse_plan(json, Action::Connect).is_ok());
-        assert!(parse_plan(json, Action::Disconnect).is_err());
-        let changed =
-            String::from_utf8_lossy(json).replace("\"connected\":false", "\"connected\":true");
+        let json = dry_run_plan::fixture_json(Action::Connect, "r1", false);
+        assert!(parse_plan(json.as_bytes(), Action::Connect).is_ok());
+        assert!(parse_plan(json.as_bytes(), Action::Disconnect).is_err());
+        let changed = json.replace("\"connected\":false", "\"connected\":true");
         assert!(parse_plan(changed.as_bytes(), Action::Connect).is_err());
     }
     #[cfg(target_os = "linux")]
@@ -209,14 +182,23 @@ mod tests {
         let cfg = dir.join("fixture.conf");
         std::fs::write(&cfg, "synthetic config only").unwrap();
         let helper = dir.join("fake-helper");
-        let script = r#"#!/bin/sh
+        let script = format!(
+            r#"#!/bin/sh
 [ "$1" = connect ] && [ "$2" = --id ] && [ "$3" = r1 ] && [ "$4" = --dry-run ] && [ "$5" = --json ] && [ "$6" = --config ] && [ "$#" = 7 ] || exit 1
-printf '%s\n' '{"version":1,"action":"connect","status":"planned","connected":false,"changes_applied":false,"namespace":"rr-r1","interface":"rrwgr1","steps":[]}'
-"#;
-        std::fs::write(&helper, script).unwrap();
+printf '%s\n' '{}'
+"#,
+            dry_run_plan::fixture_json(Action::Connect, "r1", false)
+        );
+        std::fs::write(&helper, &script).unwrap();
         std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert!(preview(&helper, Action::Connect, "r1", Some(&cfg)).is_ok());
-        std::fs::write(&helper, script.replace("rr-r1", "rr-other")).unwrap();
+        std::fs::write(
+            &helper,
+            script
+                .replace("rr-r1", "rr-other")
+                .replace("rrwgr1", "rrwgother"),
+        )
+        .unwrap();
         assert!(preview(&helper, Action::Connect, "r1", Some(&cfg))
             .unwrap_err()
             .contains("identity"));
