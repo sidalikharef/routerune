@@ -34,6 +34,25 @@ class PreviewVerificationTests(unittest.TestCase):
             (f"{digest}  {name}".encode() if line.endswith(b"  " + name.encode()) else line) + b"\n"
             for line in lines))
 
+    def test_same_native_identity_for_path_and_open_descriptor_and_replacement(self):
+        # Real files on each host, including Windows paths with and without an
+        # executable extension. Native path and descriptor snapshots must agree.
+        for filename in ("synthetic.exe", "synthetic.txt"):
+            path = self.root / filename
+            path.write_bytes(b"same-size-payload")
+            before = verifier.safe_stat(path)
+            stream, observed = verifier.open_regular(path, 1024)
+            with stream:
+                self.assertEqual(before, observed)
+                self.assertEqual(verifier.fd_snapshot(stream.fileno()), before)
+                self.assertEqual(stream.read(), b"same-size-payload")
+                verifier.unchanged(path, stream, before)
+            replacement = self.root / ("replacement-" + filename)
+            replacement.write_bytes(b"same-size-payload")
+            self.assertNotEqual(verifier.safe_stat(replacement), before)
+            os.replace(replacement, path)
+            self.assertNotEqual(verifier.safe_stat(path), before)
+
     def test_exact_both_platforms_read_only_without_execution(self):
         for platform in ("linux", "windows"):
             with self.subTest(platform=platform):
