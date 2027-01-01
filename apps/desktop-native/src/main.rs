@@ -3,6 +3,7 @@ mod comparison_csv_ui;
 mod connection_diagnostics_ui;
 mod guided_capture_ui;
 mod latency_journal_ui;
+mod observation_chart_ui;
 mod ping_ui;
 mod relay_ui;
 mod support_snapshot_ui;
