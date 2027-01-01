@@ -26,6 +26,19 @@ impl Default for GuidedUi {
     }
 }
 impl GuidedUi {
+    #[cfg(test)]
+    pub(crate) fn fixture_current_clear_draft(&mut self) {
+        self.capture.start(10, None).unwrap();
+        self.capture.log("81", Instant::now()).unwrap();
+        self.reading = "82".into();
+        self.confirm_replace = true;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fixture_current_clear_state(&self) -> ([usize; 3], &str, bool) {
+        (self.capture.counts(), &self.reading, self.confirm_replace)
+    }
+
     pub fn invalidate_replace(&mut self) {
         self.confirm_replace = false;
     }
