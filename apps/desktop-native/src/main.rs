@@ -21,11 +21,18 @@ const ACCENT_LOW: Color32 = Color32::from_rgb(9, 43, 33);
 const WARN: Color32 = Color32::from_rgb(250, 198, 113);
 const MUTED: Color32 = Color32::from_rgb(158, 176, 197);
 const SVG: &str = include_str!("../assets/logo.svg");
-#[derive(PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Tab {
     Connect,
     Updates,
     Contact,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+enum ConnectWorkspace {
+    #[default]
+    Connection,
+    Compare,
+    RelayPlan,
 }
 #[cfg_attr(not(feature = "tray"), allow(dead_code))]
 enum Event {
@@ -58,6 +65,7 @@ fn logo_rgba() -> Option<Vec<u8>> {
 }
 struct App {
     tab: Tab,
+    workspace: ConnectWorkspace,
     relay_id: String,
     relay_ui: relay_ui::RelayUi,
     tunnel_ui: tunnel_ui::TunnelUi,
@@ -137,6 +145,7 @@ impl App {
         let tray_ready = false;
         Self {
             tab: Tab::Connect,
+            workspace: ConnectWorkspace::Connection,
             relay_id: String::new(),
             relay_ui: relay_ui::RelayUi::default(),
             tunnel_ui: tunnel_ui::TunnelUi::default(),
@@ -183,12 +192,60 @@ impl App {
             notify(&ctx, &tx, Event::Plan(result));
         });
     }
+    fn return_to_connection(&mut self) {
+        self.tab = Tab::Connect;
+        self.workspace = ConnectWorkspace::Connection;
+    }
     fn connect(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        self.tunnel_ui.render(ui, ctx);
-        ui.collapsing("Latency comparison · manual", |ui| self.ping_ui.render(ui));
-        ui.collapsing("Optional game route planning (dry run only)", |ui| {
-            self.preview_route(ui, ctx)
+        match self.workspace {
+            ConnectWorkspace::Connection => self.tunnel_ui.render(ui, ctx),
+            ConnectWorkspace::Compare => self.ping_ui.render(ui),
+            ConnectWorkspace::RelayPlan => self.preview_route(ui, ctx),
+        }
+    }
+    fn workspace_navigation(&mut self, ui: &mut egui::Ui) {
+        let shortcut = ui.ctx().input_mut(|input| {
+            if input.consume_key(egui::Modifiers::ALT, egui::Key::Num1) {
+                Some(ConnectWorkspace::Connection)
+            } else if input.consume_key(egui::Modifiers::ALT, egui::Key::Num2) {
+                Some(ConnectWorkspace::Compare)
+            } else if input.consume_key(egui::Modifiers::ALT, egui::Key::Num3) {
+                Some(ConnectWorkspace::RelayPlan)
+            } else {
+                None
+            }
         });
+        if let Some(workspace) = shortcut {
+            self.workspace = workspace;
+        }
+        egui::Frame::new()
+            .fill(CARD)
+            .corner_radius(8)
+            .inner_margin(4)
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for (workspace, label, hint) in [
+                        (
+                            ConnectWorkspace::Connection,
+                            "Connection",
+                            "Personal profile and recovery · Alt+1",
+                        ),
+                        (
+                            ConnectWorkspace::Compare,
+                            "Compare",
+                            "Manual latency comparison and local journal · Alt+2",
+                        ),
+                        (
+                            ConnectWorkspace::RelayPlan,
+                            "Relay plan",
+                            "Optional offline route planning only · Alt+3",
+                        ),
+                    ] {
+                        ui.selectable_value(&mut self.workspace, workspace, label)
+                            .on_hover_text(hint);
+                    }
+                });
+            });
     }
     fn preview_route(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.group(|ui| {
@@ -341,6 +398,74 @@ impl App {
         ui.label(RichText::new("Never include WireGuard private keys, relay credentials or personal network details in public issues.").small().color(MUTED));
     }
 }
+impl App {
+    fn handle_blocked_close(&mut self, ctx: &egui::Context, close_requested: bool) {
+        if close_requested && self.tunnel_ui.blocks_quit() {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+            self.return_to_connection();
+            self.tunnel_ui.quit_notice();
+        }
+    }
+    // Shared real render path; tests render without running OS discovery.
+    fn render_main(&mut self, ctx: &egui::Context) {
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(NAVY).inner_margin(14))
+            .show(ctx, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if let Some(logo) = &self.logo {
+                        ui.add(egui::Image::new((logo.id(), egui::vec2(40.0, 40.0))));
+                    }
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new("RouteRune").size(22.0).color(PAPER).strong());
+                        ui.label(RichText::new("LOCAL-FIRST NETWORK TOOLS").size(10.0).color(MINT).strong());
+                    });
+                });
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    if ui.selectable_value(&mut self.tab, Tab::Connect, "Connect").clicked() {
+                        self.workspace = ConnectWorkspace::Connection;
+                    }
+                    ui.selectable_value(&mut self.tab, Tab::Updates, "Subscribe");
+                    ui.selectable_value(&mut self.tab, Tab::Contact, "Contact us");
+                });
+                if self.tab == Tab::Connect {
+                    self.workspace_navigation(ui);
+                }
+                if self.tunnel_ui.blocks_quit() && (self.tab != Tab::Connect || self.workspace != ConnectWorkspace::Connection) {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("Managed profile · recovery in Connection").small().strong().color(WARN));
+                        if ui.button("Connection controls").clicked() { self.return_to_connection(); }
+                    });
+                }
+                ui.separator();
+                let footer = if self.tray_ready { 88.0 } else { 49.0 };
+                let height = (ui.available_height() - footer).max(80.0);
+                egui::ScrollArea::vertical().id_salt((self.tab, self.workspace)).auto_shrink([false, false]).max_height(height).show(ui, |ui| {
+                    match self.tab {
+                        Tab::Connect => self.connect(ui, ctx),
+                        Tab::Updates => self.updates(ui, ctx),
+                        Tab::Contact => Self::contact(ui),
+                    }
+                });
+                ui.separator();
+                if self.tray_ready {
+                    ui.checkbox(&mut self.tray_verified, "The tray icon is visible");
+                }
+                ui.horizontal_wrapped(|ui| {
+                    if self.tray_ready && ui.add_enabled(self.tray_verified, egui::Button::new("Hide to tray"))
+                        .on_hover_text("Only use when the tray is visible. GNOME may require an indicator extension.")
+                        .clicked() {
+                        ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+                    }
+                    if ui.button("Quit").clicked() {
+                        ctx.send_viewport_cmd(ViewportCommand::Close);
+                    }
+                    ui.label(RichText::new("FREE · DEVELOPMENT PREVIEW").small().color(MUTED));
+                });
+            });
+    }
+}
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         while let Ok(event) = self.rx.try_recv() {
@@ -380,56 +505,8 @@ impl eframe::App for App {
             }
         }
         self.tunnel_ui.tick(ctx);
-        if ctx.input(|i| i.viewport().close_requested()) && self.tunnel_ui.blocks_quit() {
-            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            ctx.send_viewport_cmd(ViewportCommand::Visible(true));
-            self.tab = Tab::Connect;
-            self.tunnel_ui.quit_notice();
-        }
-        egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(NAVY).inner_margin(14))
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    if let Some(logo) = &self.logo {
-                        ui.add(egui::Image::new((logo.id(), egui::vec2(48.0, 48.0))));
-                    }
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new("RouteRune").size(24.0).color(PAPER).strong());
-                        ui.label(RichText::new("LOCAL-FIRST NETWORK TOOLS").size(10.0).color(MINT).strong());
-                    });
-                });
-                ui.add_space(4.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.selectable_value(&mut self.tab, Tab::Connect, "Connect");
-                    ui.selectable_value(&mut self.tab, Tab::Updates, "Subscribe");
-                    ui.selectable_value(&mut self.tab, Tab::Contact, "Contact us");
-                });
-                ui.separator();
-                let footer = if self.tray_ready { 88.0 } else { 49.0 };
-                let height = (ui.available_height() - footer).max(80.0);
-                egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(height).show(ui, |ui| {
-                    match self.tab {
-                        Tab::Connect => self.connect(ui, ctx),
-                        Tab::Updates => self.updates(ui, ctx),
-                        Tab::Contact => Self::contact(ui),
-                    }
-                });
-                ui.separator();
-                if self.tray_ready {
-                    ui.checkbox(&mut self.tray_verified, "The tray icon is visible");
-                }
-                ui.horizontal_wrapped(|ui| {
-                    if self.tray_ready && ui.add_enabled(self.tray_verified, egui::Button::new("Hide to tray"))
-                        .on_hover_text("Only use when the tray is visible. GNOME may require an indicator extension.")
-                        .clicked() {
-                        ctx.send_viewport_cmd(ViewportCommand::Visible(false));
-                    }
-                    if ui.button("Quit").clicked() {
-                        ctx.send_viewport_cmd(ViewportCommand::Close);
-                    }
-                    ui.label(RichText::new("FREE · DEVELOPMENT PREVIEW").small().color(MUTED));
-                });
-            });
+        self.handle_blocked_close(ctx, ctx.input(|i| i.viewport().close_requested()));
+        self.render_main(ctx);
     }
 }
 #[cfg(all(feature = "tray", any(target_os = "windows", target_os = "linux")))]
@@ -498,4 +575,180 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(|cc| Ok(Box::new(App::new(&cc.egui_ctx)))),
     )
+}
+
+#[cfg(all(test, not(feature = "tray")))]
+mod workspace_tests {
+    use super::*;
+
+    fn draw(
+        ctx: &egui::Context,
+        app: &mut App,
+        size: egui::Vec2,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                events,
+                ..Default::default()
+            },
+            |ctx| app.render_main(ctx),
+        )
+    }
+    fn text_pos(frame: &egui::FullOutput, wanted: &str) -> Option<egui::Pos2> {
+        fn find(shape: &egui::Shape, wanted: &str) -> Option<egui::Pos2> {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text() == wanted => {
+                    Some(t.pos + t.galley.rect.center().to_vec2())
+                }
+                egui::Shape::Vec(items) => items.iter().find_map(|s| find(s, wanted)),
+                _ => None,
+            }
+        }
+        frame
+            .shapes
+            .iter()
+            .find_map(|shape| find(&shape.shape, wanted))
+    }
+    fn click(
+        ctx: &egui::Context,
+        app: &mut App,
+        size: egui::Vec2,
+        frame: &egui::FullOutput,
+        label: &str,
+    ) -> egui::FullOutput {
+        let pos = text_pos(frame, label).unwrap_or_else(|| panic!("Missing {label}"));
+        assert!(
+            pos.x > 0.0 && pos.x < size.x && pos.y > 0.0 && pos.y < size.y,
+            "{label} outside {size:?}: {pos:?}"
+        );
+        let event = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let _ = draw(
+            ctx,
+            app,
+            size,
+            vec![egui::Event::PointerMoved(pos), event(true)],
+        );
+        let _ = draw(ctx, app, size, vec![event(false)]);
+        draw(ctx, app, size, vec![])
+    }
+    fn keyboard(
+        ctx: &egui::Context,
+        app: &mut App,
+        size: egui::Vec2,
+        key: egui::Key,
+    ) -> egui::FullOutput {
+        let _ = draw(
+            ctx,
+            app,
+            size,
+            vec![egui::Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::ALT,
+            }],
+        );
+        draw(
+            ctx,
+            app,
+            size,
+            vec![egui::Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed: false,
+                repeat: false,
+                modifiers: egui::Modifiers::ALT,
+            }],
+        )
+    }
+    #[test]
+    fn compact_workspaces_are_visible_and_keyboard_pointer_preserve_drafts() {
+        for size in [egui::vec2(340.0, 430.0), egui::vec2(390.0, 560.0)] {
+            let ctx = egui::Context::default();
+            let mut app = App::new(&ctx);
+            app.ping_ui.fixture_draft("local synthetic draft");
+            app.tunnel_ui.fixture_ready_session();
+            assert_eq!(app.tunnel_ui.fixture_readiness(), (true, true, true));
+            app.relay_id = "fixture".into();
+            app.config = "fictional-local.conf".into();
+            let _ = draw(&ctx, &mut app, size, vec![]);
+            let f = draw(&ctx, &mut app, size, vec![]);
+            assert_eq!(app.workspace, ConnectWorkspace::Connection);
+            for label in [
+                "Connect",
+                "Subscribe",
+                "Contact us",
+                "Connection",
+                "Compare",
+                "Relay plan",
+                "Quit",
+            ] {
+                let pos =
+                    text_pos(&f, label).unwrap_or_else(|| panic!("missing {label} at {size:?}"));
+                assert!(
+                    pos.x > 0.0 && pos.x < size.x && pos.y > 0.0 && pos.y < size.y,
+                    "{label}: {pos:?}"
+                );
+            }
+            let f = click(&ctx, &mut app, size, &f, "Compare");
+            assert_eq!(app.workspace, ConnectWorkspace::Compare);
+            assert!(text_pos(&f, "Compare actual in-game samples").is_some());
+            let f = keyboard(&ctx, &mut app, size, egui::Key::Num3);
+            assert_eq!(app.workspace, ConnectWorkspace::RelayPlan);
+            assert!(text_pos(&f, "GAME ROUTE PREVIEW").is_some());
+            let f = keyboard(&ctx, &mut app, size, egui::Key::Num1);
+            assert_eq!(app.workspace, ConnectWorkspace::Connection);
+            let f = click(&ctx, &mut app, size, &f, "Compare");
+            let f = click(&ctx, &mut app, size, &f, "Subscribe");
+            assert_eq!(app.tab, Tab::Updates);
+            let _ = click(&ctx, &mut app, size, &f, "Connect");
+            assert_eq!(app.tab, Tab::Connect);
+            assert_eq!(app.workspace, ConnectWorkspace::Connection);
+            assert_eq!(
+                app.ping_ui.fixture_draft_values(),
+                ("local synthetic draft", "71 72 73")
+            );
+            assert_eq!(app.relay_id, "fixture");
+            assert_eq!(app.config, "fictional-local.conf");
+            assert!(!app.tunnel_ui.blocks_quit());
+            assert_eq!(app.tunnel_ui.fixture_readiness(), (true, true, true));
+            // Simulate visible tray controls without creating a real tray.
+            app.tray_ready = true;
+            let f = draw(&ctx, &mut app, size, vec![]);
+            for label in ["Hide to tray", "Quit"] {
+                let pos = text_pos(&f, label).expect("tray footer control");
+                assert!(pos.x > 0.0 && pos.x < size.x && pos.y > 0.0 && pos.y < size.y);
+            }
+        }
+    }
+    #[test]
+    fn uncertain_connection_recovery_is_never_hidden_by_secondary_workspaces() {
+        let ctx = egui::Context::default();
+        let size = egui::vec2(340.0, 430.0);
+        let mut app = App::new(&ctx);
+        app.tunnel_ui.fixture_uncertain_session();
+        let _ = draw(&ctx, &mut app, size, vec![]);
+        let f = draw(&ctx, &mut app, size, vec![]);
+        let f = click(&ctx, &mut app, size, &f, "Compare");
+        let f = click(&ctx, &mut app, size, &f, "Contact us");
+        assert_eq!(app.tab, Tab::Contact);
+        let f = click(&ctx, &mut app, size, &f, "Connection controls");
+        assert_eq!(app.workspace, ConnectWorkspace::Connection);
+        assert_eq!(app.tab, Tab::Connect);
+        assert!(app.tunnel_ui.blocks_quit());
+        assert!(text_pos(&f, "RECOVERY REQUIRED").is_some());
+        let _ = click(&ctx, &mut app, size, &f, "Relay plan");
+        assert_eq!(app.workspace, ConnectWorkspace::RelayPlan);
+        app.handle_blocked_close(&ctx, true);
+        assert_eq!(app.workspace, ConnectWorkspace::Connection);
+        assert!(app.tunnel_ui.blocks_quit());
+    }
 }
