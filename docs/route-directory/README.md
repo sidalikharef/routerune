@@ -89,8 +89,7 @@ excessive loss or incompatible round age). `select()` uses that same
 evaluation. Unknown or unapproved candidate IDs are not included in the
 report. The native developer workspace refreshes the report on the local
 clock and gives an explicit direct fallback; it never changes the existing
-plan or pinned session automatically. Measurements and the report stay
-in memory. No data is collected by this evaluation.
+plan or pinned session automatically. Measurements and the report stay in memory unless the operator explicitly copies a redacted JSON projection. That projection carries only anonymous candidate slots, fixed eligibility categories, aggregate scores, policy units and relative freshness; it omits target and relay metadata or exact timestamps. No data is collected by this evaluation.
 
 Do not use unauthorized endpoints or game-provider servers to collect test data.
 
