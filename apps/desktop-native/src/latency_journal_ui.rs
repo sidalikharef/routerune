@@ -44,6 +44,23 @@ impl JournalUi {
             .unwrap(),
         );
     }
+    pub(crate) fn current_review_state(&self) -> (GameTag, RegionTag, Option<Session>) {
+        (self.game, self.region, self.saved_current)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fixture_history_for_current_clear(&mut self) {
+        self.fixture_mark_saved();
+        self.sessions = vec![self.saved_current.unwrap()];
+        self.loaded = true;
+        self.portable_text = "Synthetic pending portable journal paste".into();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fixture_history_state(&self) -> (&[Session], &str) {
+        (&self.sessions, &self.portable_text)
+    }
+
     pub(crate) fn current_saved(&self) -> bool {
         self.saved_current.is_some()
     }
