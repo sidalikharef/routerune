@@ -235,9 +235,29 @@ pub struct Decision {
     pub direct_score_us: Option<u64>,
     pub selected_score_us: Option<u64>,
 }
-const MAX_AGE_SECONDS: u64 = 300;
-const MAX_ROUND_SKEW_SECONDS: u64 = 60;
-const MIN_IMPROVEMENT_US: u64 = 5_000;
+pub const MAX_AGE_SECONDS: u64 = 300;
+pub const MAX_ROUND_SKEW_SECONDS: u64 = 60;
+pub const MIN_IMPROVEMENT_US: u64 = 5_000;
+pub const MAX_CANDIDATE_LOSS_PERCENT: u32 = 25;
+pub const JITTER_PENALTY_MULTIPLIER: u64 = 2;
+pub const LOSS_PENALTY_US_PER_BASIS_POINT: u64 = 40;
+
+/// Supplied timestamp recency relative to the evaluation clock. Expired or
+/// future values deliberately do not retain an exact age or timestamp.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EvidenceAge {
+    Fresh(u64),
+    Expired,
+    Future,
+    Unknown,
+}
+fn evidence_age(m: &Measurement, now: u64) -> EvidenceAge {
+    match now.checked_sub(m.sampled_at_unix_s) {
+        None => EvidenceAge::Future,
+        Some(age) if age > MAX_AGE_SECONDS => EvidenceAge::Expired,
+        Some(age) => EvidenceAge::Fresh(age),
+    }
+}
 
 /// The reasons an observation cannot support a route recommendation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -269,11 +289,13 @@ pub struct CandidateAssessment {
     pub relay_id: String,
     pub region: Region,
     pub result: Result<ScoreBreakdown, EvidenceRejection>,
+    pub sample_age: EvidenceAge,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Assessment {
     pub decision: Decision,
     pub baseline: Result<ScoreBreakdown, EvidenceRejection>,
+    pub baseline_age: EvidenceAge,
     /// Only explicitly approved candidates for this target's game are shown.
     pub candidates: Vec<CandidateAssessment>,
 }
@@ -286,11 +308,11 @@ fn score(m: &Measurement, target: &Target, now: u64) -> Result<ScoreBreakdown, E
     if m.kind != MeasurementKind::AuthorizedTargetRtt {
         return Err(NotAuthorizedTargetRtt);
     }
-    if m.sampled_at_unix_s > now {
-        return Err(FutureTimestamp);
-    }
-    if now - m.sampled_at_unix_s > MAX_AGE_SECONDS {
-        return Err(Expired);
+    match evidence_age(m, now) {
+        EvidenceAge::Future => return Err(FutureTimestamp),
+        EvidenceAge::Expired => return Err(Expired),
+        EvidenceAge::Fresh(_) => {}
+        EvidenceAge::Unknown => unreachable!("single observation always has a supplied timestamp"),
     }
     if !(5..=128).contains(&m.sent)
         || m.received < 3
@@ -302,10 +324,10 @@ fn score(m: &Measurement, target: &Target, now: u64) -> Result<ScoreBreakdown, E
         return Err(InvalidSample);
     }
     let median_us = u64::from(m.median_us);
-    let jitter_penalty_us = 2 * u64::from(m.jitter_us);
+    let jitter_penalty_us = JITTER_PENALTY_MULTIPLIER * u64::from(m.jitter_us);
     // Compare a common target with fixed units: 4ms penalty per loss percent.
     let loss_basis_points = (u64::from(m.sent - m.received) * 10_000) / u64::from(m.sent);
-    let loss_penalty_us = 40 * loss_basis_points;
+    let loss_penalty_us = LOSS_PENALTY_US_PER_BASIS_POINT * loss_basis_points;
     Ok(ScoreBreakdown {
         median_us,
         jitter_penalty_us,
@@ -354,12 +376,17 @@ pub fn evaluate(
     let mut rows = Vec::new();
     let mut eligible = Vec::new();
     for relay in directory.relays_for(&target.game) {
+        let samples = grouped.get(relay.id.as_str()).map(Vec::as_slice);
+        let sample_age = match samples {
+            Some([sample]) => evidence_age(sample, now),
+            _ => EvidenceAge::Unknown,
+        };
         let result = if baseline_result.is_err() {
             Err(BaselineUnavailable)
         } else if candidates.len() > 64 {
             Err(TooManyCandidates)
         } else {
-            match grouped.get(relay.id.as_str()).map(Vec::as_slice) {
+            match samples {
                 None => Err(MissingMeasurement),
                 Some([m]) => score(m, target, now).and_then(|components| {
                     if m.sampled_at_unix_s.abs_diff(baseline.sampled_at_unix_s)
@@ -369,7 +396,9 @@ pub fn evaluate(
                     }
                     // A degraded direct baseline is informative if sufficient
                     // samples exist; candidates must not exceed 25% loss.
-                    if (u32::from(m.sent - m.received) * 4) > u32::from(m.sent) {
+                    if u32::from(m.sent - m.received) * 100
+                        > u32::from(m.sent) * MAX_CANDIDATE_LOSS_PERCENT
+                    {
                         return Err(ExcessiveLoss);
                     }
                     Ok(components)
@@ -388,6 +417,7 @@ pub fn evaluate(
             relay_id: relay.id.clone(),
             region: relay.region,
             result,
+            sample_age,
         });
     }
     eligible.sort_by_key(|(s, preference, id, _)| (*s, *preference, *id));
@@ -413,6 +443,7 @@ pub fn evaluate(
     Assessment {
         decision,
         baseline: baseline_result,
+        baseline_age: evidence_age(baseline, now),
         candidates: rows,
     }
 }

@@ -176,6 +176,24 @@ impl RelayUi {
             _ => None,
         };
     }
+    fn copy_redacted_evidence_at(&mut self, ui: &egui::Ui, now: u64) {
+        // Re-evaluate at the explicit copy action, not from a stale frame.
+        self.recompute_at(now);
+        self.notice = match self.assessment.as_ref() {
+            Some(current) => {
+                match routerune_desktop_native::route_report::redacted_route_report(current) {
+                    Ok(report) => {
+                        ui.ctx().copy_text(report);
+                        "Redacted evidence JSON copied. No private identifiers included; no routes changed."
+                            .into()
+                    }
+                    Err(error) => error,
+                }
+            }
+            None => "No current measurement evidence to copy.".into(),
+        };
+        ui.ctx().request_repaint();
+    }
     pub fn can_preview_connect(&self) -> bool {
         self.choice != Choice::Direct && self.config_confirmed
     }
@@ -387,6 +405,9 @@ impl RelayUi {
                 } else {
                     self.notice = "Measurement recommendation changed or expired. Review it before selection.".into();
                 }
+            }
+            if ui.button("Copy redacted evidence report").clicked() {
+                self.copy_redacted_evidence_at(ui, clock());
             }
         } else {
             ui.label(
@@ -869,5 +890,99 @@ mod tests {
         assert!(h.ui.round.is_none());
         assert!(h.helper.is_empty() && h.config.is_empty());
         assert!(h.ui.rows.iter().all(|row| !row.approved));
+    }
+    #[test]
+    fn actual_copy_rechecks_clock_at_click_and_does_not_change_pinned_plan() {
+        use std::cell::Cell;
+        let ctx = egui::Context::default();
+        let mut model = fixture();
+        let mut helper = "qa".to_owned();
+        let mut config = "fixture.conf".to_owned();
+        model.choice = Choice::Relay("relay-a".into());
+        model.config_confirmed = true;
+        let pin = SessionPin {
+            game: "cs2".into(),
+            region: None,
+            relay: Some("relay-a".into()),
+            helper_id: helper.clone(),
+            profile_path: config.clone(),
+        };
+        model.session.pin(pin.clone()).unwrap();
+        let _ = frame(&ctx, &mut model, &mut helper, &mut config, 1300, vec![]);
+        let f = frame(&ctx, &mut model, &mut helper, &mut config, 1300, vec![]);
+        assert!(find_text(&f, "Measured improvement").is_some());
+        let pos = find_text(&f, "Copy redacted evidence report").unwrap();
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let _ = frame(
+            &ctx,
+            &mut model,
+            &mut helper,
+            &mut config,
+            1300,
+            vec![egui::Event::PointerMoved(pos), button(true)],
+        );
+        // Render can still see a fresh round, but the exact click crosses its
+        // expiry. The clipboard must hold the newly evaluated direct fallback.
+        let clock_calls = Cell::new(0);
+        let released = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(700.0, 1000.0),
+                )),
+                events: vec![button(false)],
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    model.render_with_clock(ui, &mut helper, &mut config, false, false, || {
+                        let calls = clock_calls.get();
+                        clock_calls.set(calls + 1);
+                        if calls == 0 {
+                            1300
+                        } else {
+                            1301
+                        }
+                    });
+                });
+            },
+        );
+        assert!(clock_calls.get() >= 2);
+        let copied = released
+            .platform_output
+            .commands
+            .iter()
+            .find_map(|command| match command {
+                egui::OutputCommand::CopyText(text) => Some(text),
+                _ => None,
+            })
+            .expect("explicit clipboard output");
+        let report: serde_json::Value = serde_json::from_str(copied).unwrap();
+        assert_eq!(report["decision"]["recommendation"], "direct");
+        assert_eq!(
+            report["baseline"]["supplied_sample_age"]["status"],
+            "expired"
+        );
+        for private in [
+            "relay-a",
+            "profile-a",
+            "198.51.100.7",
+            "fixture.conf",
+            "cs2",
+        ] {
+            assert!(
+                !copied.contains(private),
+                "copied private metadata {private}"
+            );
+        }
+        assert_eq!(model.session.active(), Some(&pin));
+        assert!(model.choice == Choice::Relay("relay-a".into()) && model.config_confirmed);
+        assert_eq!(helper, "qa");
+        assert_eq!(config, "fixture.conf");
     }
 }
