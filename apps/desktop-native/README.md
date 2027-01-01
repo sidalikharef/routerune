@@ -33,7 +33,11 @@ A read-only local profile inspection stays eligible for Connect for at most five
 The Connect tab opens on **Connection**. Use the always-visible secondary
 navigation to open **Compare** (manual latency and journal) or **Relay plan**
 (optional dry-run workspace); keyboard shortcuts Alt+1/2/3 work within Connect.
-The top Connect/Subscribe/Contact navigation remains. Switching workspaces
+The top Connect/Subscribe/Contact navigation remains; Ctrl+1/2/3 switches
+directly to Connection controls, Subscribe and Contact respectively. These
+shortcuts never activate or stop a tunnel, submit a form or discard drafts.
+Open **Aa → Keyboard help** for the shortcuts, Tab/Shift+Tab focus navigation
+and Escape to dismiss the menu. Switching workspaces
 preserves in-memory drafts, local profile authorization and journal state.
 A managed or uncertain personal profile always has a visible **Connection
 controls** return action from other views; blocked Quit returns to recovery
