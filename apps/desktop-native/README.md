@@ -160,6 +160,14 @@ python3 "${XDG_DATA_HOME:-$HOME/.local/share}/routerune-preview/install-linux.py
 
 The uninstaller refuses modified/unknown files instead of deleting personal data. Use the explicit update action above for a newer preview. Wayland window app ID matches the desktop entry; actual GNOME app-menu and tray behavior still require a real desktop session.
 
+The native CI run also attaches a separate
+`routerune-linux-preview-dependency-inventory` or
+`routerune-windows-preview-dependency-inventory` artifact. It records the actual
+locked Cargo graph requested for that runner target, exact checkout revision,
+lockfile digest and declared dependency license metadata; it is not bundled
+into the executable preview, not license-compliance evidence, and not an SBOM.
+See [release review](../../docs/release.md).
+
 ### Verify an extracted preview without running it
 
 From a trusted source checkout matching the CI checkout, use Python 3.11+
