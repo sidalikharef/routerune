@@ -2,7 +2,7 @@ use eframe::egui::{self, Color32, RichText};
 use routerune_desktop_native::connection_diagnostics::{Diagnostics, Evidence, Readiness};
 #[cfg(not(target_os = "windows"))]
 use routerune_desktop_native::nm_tunnel as tunnel;
-use routerune_desktop_native::nm_tunnel::{Discovery, Outcome, State};
+use routerune_desktop_native::nm_tunnel::{Discovery, Outcome, Profile, State};
 use routerune_desktop_native::tunnel_status::{
     connect_readiness, needs_explicit_recovery, ConnectReadiness, Operation, Proof,
 };
@@ -62,6 +62,35 @@ fn action_button(
         button = button.stroke(egui::Stroke::new(1.0_f32, DISABLED_ACTION_STROKE));
     }
     ui.add_enabled(enabled, button)
+}
+
+/// A local-only label shared by the selector, current selection and managed
+/// card. NetworkManager can have multiple profiles with identical names;
+/// expand a deterministic ID prefix only when a same-name row would otherwise
+/// be ambiguous. The actual chosen ID and all readiness gates remain unchanged.
+fn local_profile_label(profiles: &[Profile], profile: &Profile) -> String {
+    let same_name: Vec<_> = profiles
+        .iter()
+        .filter(|other| {
+            other.uuid != profile.uuid && other.name.eq_ignore_ascii_case(&profile.name)
+        })
+        .collect();
+    if same_name.is_empty() {
+        return profile.name.clone();
+    }
+    let full_len = profile.uuid.chars().count();
+    for length in 8.min(full_len)..=full_len {
+        let prefix: String = profile.uuid.chars().take(length).collect();
+        if same_name
+            .iter()
+            .all(|other| !other.uuid.chars().take(length).eq(prefix.chars()))
+        {
+            return format!("{} · {}", profile.name, prefix);
+        }
+    }
+    // Distinct real profile IDs are unique, including in the extremely rare
+    // case where the full length is required for disambiguation.
+    format!("{} · {}", profile.name, profile.uuid)
 }
 
 enum Event {
@@ -352,8 +381,12 @@ impl TunnelUi {
     fn profile_label(&self, id: &str) -> String {
         self.discovery
             .as_ref()
-            .and_then(|d| d.profiles.iter().find(|p| p.uuid == id))
-            .map(|p| p.name.clone())
+            .and_then(|d| {
+                d.profiles
+                    .iter()
+                    .find(|p| p.uuid == id)
+                    .map(|p| local_profile_label(&d.profiles, p))
+            })
             .unwrap_or_else(|| "Selected profile".into())
     }
 
@@ -626,16 +659,22 @@ impl TunnelUi {
                 ui.add_enabled_ui(
                     !self.busy && !d.conflicting_tunnel && preflight_fresh,
                     |ui| {
+                        let width = ui.available_width().max(80.0) - 24.0;
                         egui::ComboBox::from_id_salt("local-wg-profile")
-                            .width(ui.available_width().max(80.0) - 24.0)
+                            .width(width)
+                            .wrap()
                             .selected_text(label)
                             .show_ui(ui, |ui| {
+                                // A long collision-resistant suffix must be
+                                // readable in the compact window, not widen
+                                // the popup or hide its distinguishing end.
+                                ui.set_max_width(width.max(80.0));
+                                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
                                 for p in &d.profiles {
-                                    let suffix = p.uuid.chars().take(8).collect::<String>();
                                     ui.selectable_value(
                                         &mut self.chosen,
                                         Some(p.uuid.clone()),
-                                        format!("{} · {}", p.name, suffix),
+                                        local_profile_label(&d.profiles, p),
                                     );
                                 }
                             });
@@ -827,7 +866,6 @@ impl TunnelUi {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use routerune_desktop_native::nm_tunnel::Profile;
 
     fn painted_text(ui: &mut TunnelUi, width: f32) -> String {
         let ctx = egui::Context::default();
@@ -867,6 +905,277 @@ mod tests {
             collect(&item.shape, &mut text);
         }
         text
+    }
+
+    #[test]
+    fn duplicate_name_labels_expand_only_as_far_as_needed_and_unique_names_stay_simple() {
+        let profiles = vec![
+            Profile {
+                name: "Private profile".into(),
+                uuid: "12345678-aaaa-4000-8000-000000000001".into(),
+            },
+            Profile {
+                name: "Private profile".into(),
+                uuid: "12345678-aaab-4000-8000-000000000002".into(),
+            },
+            Profile {
+                name: "private profile".into(),
+                uuid: "87654321-aaaa-4000-8000-000000000003".into(),
+            },
+            Profile {
+                name: "Unique profile".into(),
+                uuid: "12345678-aaab-4000-8000-000000000004".into(),
+            },
+        ];
+        let labels: Vec<_> = profiles
+            .iter()
+            .map(|p| local_profile_label(&profiles, p))
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                "Private profile · 12345678-aaaa",
+                "Private profile · 12345678-aaab",
+                "private profile · 87654321",
+                "Unique profile",
+            ]
+        );
+        let reversed: Vec<_> = profiles.iter().cloned().rev().collect();
+        for (profile, label) in profiles.iter().zip(labels) {
+            assert_eq!(local_profile_label(&reversed, profile), label);
+        }
+        let almost_same = [
+            Profile {
+                name: "Same".into(),
+                uuid: "12345678-aaaa-4000-8000-000000000001".into(),
+            },
+            Profile {
+                name: "Same".into(),
+                uuid: "12345678-aaaa-4000-8000-000000000002".into(),
+            },
+        ];
+        for profile in &almost_same {
+            assert_eq!(
+                local_profile_label(&almost_same, profile),
+                format!("Same · {}", profile.uuid)
+            );
+        }
+    }
+
+    #[cfg(not(feature = "tray"))]
+    #[test]
+    fn duplicate_profile_pointer_selection_resets_consent_and_managed_label_remains_exact() {
+        let ctx = egui::Context::default();
+        ctx.set_visuals(egui::Visuals::dark());
+        let mut tunnel = TunnelUi {
+            action_capture: Some(Vec::new()),
+            ..Default::default()
+        };
+        tunnel.fixture_ready_session();
+        let ids = [
+            "12345678-aaaa-4000-8000-000000000001",
+            "12345678-aaab-4000-8000-000000000002",
+            "98765432-aaaa-4000-8000-000000000003",
+        ];
+        let labels = [
+            "Private demo · 12345678-aaaa",
+            "Private demo · 12345678-aaab",
+            "Other profile",
+        ];
+        let discovery = Discovery {
+            profiles: ids
+                .iter()
+                .enumerate()
+                .map(|(i, id)| Profile {
+                    uuid: (*id).into(),
+                    name: if i < 2 {
+                        "Private demo"
+                    } else {
+                        "Other profile"
+                    }
+                    .into(),
+                })
+                .collect(),
+            conflicting_tunnel: false,
+            excluded_profiles: 0,
+        };
+        tunnel.discovery = Some(discovery.clone());
+        tunnel.chosen = Some(ids[0].into());
+        tunnel
+            .diagnostics
+            .finished_scan(Some(&discovery), Instant::now());
+        assert_eq!(tunnel.fixture_readiness(), (true, true, true));
+
+        fn render(
+            ctx: &egui::Context,
+            tunnel: &mut TunnelUi,
+            events: Vec<egui::Event>,
+        ) -> egui::FullOutput {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(540.0, 720.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| tunnel.render(ui, ctx));
+                },
+            )
+        }
+        fn position(frame: &egui::FullOutput, wanted: &str) -> Option<egui::Pos2> {
+            fn find(shape: &egui::Shape, wanted: &str) -> Option<egui::Pos2> {
+                match shape {
+                    egui::Shape::Text(t) if t.galley.text() == wanted => {
+                        Some(t.pos + t.galley.rect.center().to_vec2())
+                    }
+                    egui::Shape::Vec(items) => items.iter().find_map(|item| find(item, wanted)),
+                    _ => None,
+                }
+            }
+            frame
+                .shapes
+                .iter()
+                .find_map(|s| find(&s.shape, wanted).filter(|p| s.clip_rect.contains(*p)))
+        }
+        fn click(ctx: &egui::Context, tunnel: &mut TunnelUi, at: egui::Pos2) -> egui::FullOutput {
+            let pointer = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let _ = render(
+                ctx,
+                tunnel,
+                vec![egui::Event::PointerMoved(at), pointer(true)],
+            );
+            let _ = render(ctx, tunnel, vec![pointer(false)]);
+            render(ctx, tunnel, vec![])
+        }
+        let _ = render(&ctx, &mut tunnel, vec![]);
+        let frame = render(&ctx, &mut tunnel, vec![]);
+        assert!(position(&frame, labels[1]).is_none());
+        let frame = click(&ctx, &mut tunnel, position(&frame, labels[0]).unwrap());
+        for label in labels {
+            assert!(
+                position(&frame, label).is_some(),
+                "Missing selector row {label}"
+            );
+        }
+        let frame = click(&ctx, &mut tunnel, position(&frame, labels[1]).unwrap());
+        assert_eq!(tunnel.chosen.as_deref(), Some(ids[1]));
+        assert_eq!(tunnel.fixture_readiness(), (false, false, false));
+        assert!(position(&frame, labels[1]).is_some());
+        assert!(position(&frame, labels[0]).is_none());
+        assert!(tunnel.action_capture.as_ref().unwrap().is_empty());
+
+        // The managed card uses the very same local label for the exact
+        // selected identity, without needing to start any profile.
+        tunnel.owned = tunnel.chosen.clone();
+        tunnel.state = State::Unknown;
+        let frame = render(&ctx, &mut tunnel, vec![]);
+        assert!(position(&frame, labels[1]).is_some());
+        assert!(position(&frame, "Disconnect").is_some());
+        let now = Instant::now();
+        let diagnostics = tunnel
+            .diagnostics
+            .redacted_report(tunnel.readiness_at(now), now);
+        for private in ids.iter().copied().chain([
+            "Private demo",
+            "12345678-aaaa",
+            "12345678-aaab",
+            "Other profile",
+        ]) {
+            assert!(!diagnostics.contains(private));
+        }
+        assert!(tunnel.action_capture.as_ref().unwrap().is_empty());
+        assert!(tunnel.blocks_quit());
+    }
+
+    #[cfg(not(feature = "tray"))]
+    #[test]
+    fn complete_duplicate_id_stays_visible_in_narrow_wrapped_selection() {
+        let ctx = egui::Context::default();
+        let mut tunnel = TunnelUi::default();
+        tunnel.fixture_ready_session();
+        let profiles = [
+            Profile {
+                name: "Same long dedicated profile name".into(),
+                uuid: "12345678-aaaa-4000-8000-000000000001".into(),
+            },
+            Profile {
+                name: "Same long dedicated profile name".into(),
+                uuid: "12345678-aaaa-4000-8000-000000000002".into(),
+            },
+        ];
+        let labels = profiles
+            .iter()
+            .map(|p| local_profile_label(&profiles, p))
+            .collect::<Vec<_>>();
+        tunnel.chosen = Some(profiles[0].uuid.clone());
+        tunnel.discovery = Some(Discovery {
+            profiles: profiles.to_vec(),
+            conflicting_tunnel: false,
+            excluded_profiles: 0,
+        });
+        let width = 340.0 / 1.30;
+        let draw = |tunnel: &mut TunnelUi, events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 720.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| tunnel.render(ui, ctx));
+                },
+            )
+        };
+        fn text<'a>(shape: &'a egui::Shape, wanted: &str) -> Option<&'a egui::epaint::TextShape> {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text() == wanted => Some(t),
+                egui::Shape::Vec(items) => items.iter().find_map(|item| text(item, wanted)),
+                _ => None,
+            }
+        }
+        let check = |frame: &egui::FullOutput, label: &str| {
+            let rendered = frame
+                .shapes
+                .iter()
+                .find_map(|s| text(&s.shape, label))
+                .expect("complete profile label");
+            let bounds = rendered.visual_bounding_rect();
+            assert!(rendered.galley.rows.len() > 1, "long label should wrap");
+            assert!(
+                bounds.min.x >= 0.0 && bounds.max.x <= width + 1.0,
+                "wrapped label outside viewport: {bounds:?}"
+            );
+            rendered.pos + rendered.galley.rect.center().to_vec2()
+        };
+        let _ = draw(&mut tunnel, vec![]);
+        let frame = draw(&mut tunnel, vec![]);
+        let at = check(&frame, &labels[0]);
+        let pointer = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let _ = draw(
+            &mut tunnel,
+            vec![egui::Event::PointerMoved(at), pointer(true)],
+        );
+        let _ = draw(&mut tunnel, vec![pointer(false)]);
+        let frame = draw(&mut tunnel, vec![]);
+        for label in labels {
+            check(&frame, &label);
+        }
     }
 
     #[cfg(not(feature = "tray"))]
