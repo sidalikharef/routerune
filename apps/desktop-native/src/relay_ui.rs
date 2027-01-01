@@ -72,6 +72,13 @@ struct StagedMeasurement {
     authorized: Vec<Relay>,
     round: MeasurementRound,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ManifestCounts {
+    total: usize,
+    visible: usize,
+    approved: usize,
+    hidden_approved: usize,
+}
 pub struct RelayUi {
     game_preset: GamePreset,
     custom_game: String,
@@ -79,6 +86,9 @@ pub struct RelayUi {
     choice: Choice,
     manifest_path: String,
     rows: Vec<ReviewRow>,
+    manifest_search: String,
+    manifest_region: Option<Region>,
+    manifest_list_epoch: u64,
     manifest_summary: Option<String>,
     confirm_revoke: bool,
     directories: HashMap<String, Directory>,
@@ -100,6 +110,9 @@ impl Default for RelayUi {
             choice: Choice::Direct,
             manifest_path: String::new(),
             rows: Vec::new(),
+            manifest_search: String::new(),
+            manifest_region: None,
+            manifest_list_epoch: 0,
             manifest_summary: None,
             confirm_revoke: false,
             directories: HashMap::new(),
@@ -142,13 +155,213 @@ impl RelayUi {
         }
         self.choice = choice;
     }
+    fn reset_manifest_filters(&mut self) {
+        self.manifest_search.clear();
+        self.manifest_region = None;
+        self.manifest_list_epoch = self.manifest_list_epoch.wrapping_add(1);
+    }
+
+    fn clear_draft_approvals(&mut self) {
+        for row in &mut self.rows {
+            row.approved = false;
+        }
+    }
+
+    fn visible_manifest_rows(&self) -> Vec<usize> {
+        let query = self.manifest_search.trim().to_ascii_lowercase();
+        self.rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| {
+                self.manifest_region
+                    .is_none_or(|region| row.relay.region == region)
+                    && (query.is_empty()
+                        || row.relay.id.contains(&query)
+                        || row.relay.provider.contains(&query)
+                        || row.relay.profile.contains(&query)
+                        || local::region_name(row.relay.region)
+                            .to_ascii_lowercase()
+                            .contains(&query))
+            })
+            .map(|(index, _)| index)
+            .collect()
+    }
+
+    fn manifest_counts(&self) -> ManifestCounts {
+        let visible = self.visible_manifest_rows();
+        let approved = self.rows.iter().filter(|row| row.approved).count();
+        let visible_approved = visible
+            .iter()
+            .filter(|&&index| self.rows[index].approved)
+            .count();
+        ManifestCounts {
+            total: self.rows.len(),
+            visible: visible.len(),
+            approved,
+            hidden_approved: approved - visible_approved,
+        }
+    }
+
+    fn render_manifest_review(
+        &mut self,
+        ui: &mut egui::Ui,
+        authorization_locked: bool,
+        helper_id: &mut String,
+        config: &mut String,
+    ) -> bool {
+        let game = self.game();
+        let mut imported = false;
+        ui.label("Syntax validity is not authorization. Review exact metadata; approve only relays with provider permission and independently verified local profiles.");
+        ui.label("Search staged relays (local)");
+        let search = ui.add(
+            egui::TextEdit::singleline(&mut self.manifest_search)
+                .desired_width(ui.available_width())
+                .char_limit(64)
+                .hint_text("Relay ID / provider / profile"),
+        );
+        let old_region = self.manifest_region;
+        ui.label("Filter staged region");
+        egui::ComboBox::from_id_salt("review-manifest-region")
+            .width((ui.available_width() - 20.0).max(70.0))
+            .selected_text(
+                self.manifest_region
+                    .map(local::region_name)
+                    .unwrap_or("All staged regions"),
+            )
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut self.manifest_region, None, "All staged regions");
+                for region in local::REGIONS {
+                    ui.selectable_value(
+                        &mut self.manifest_region,
+                        Some(region),
+                        local::region_name(region),
+                    );
+                }
+            });
+        if search.changed() || old_region != self.manifest_region {
+            self.manifest_list_epoch = self.manifest_list_epoch.wrapping_add(1);
+        }
+        if ui
+            .add_enabled(
+                !self.manifest_search.is_empty() || self.manifest_region.is_some(),
+                egui::Button::new("Show all staged rows"),
+            )
+            .clicked()
+        {
+            self.reset_manifest_filters();
+        }
+        let visible = self.visible_manifest_rows();
+        if visible.is_empty() {
+            ui.label("No staged rows match these filters.");
+        } else {
+            egui::ScrollArea::vertical()
+                .id_salt(("bounded-manifest-review", self.manifest_list_epoch))
+                .max_height(180.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    for index in visible {
+                        let row = &mut self.rows[index];
+                        // Stable row identity survives filter changes.
+                        ui.push_id(("manifest-row", index), |ui| {
+                            ui.group(|ui| {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{} · {} · {}",
+                                        row.relay.id,
+                                        row.relay.provider,
+                                        local::region_name(row.relay.region)
+                                    ))
+                                    .strong(),
+                                );
+                                ui.label(format!(
+                                    "Private probe: {} · Profile: {}",
+                                    row.relay.probe, row.relay.profile
+                                ));
+                                ui.checkbox(
+                                    &mut row.approved,
+                                    format!(
+                                        "I authorize {} for {game} and verified its local profile",
+                                        row.relay.id
+                                    ),
+                                );
+                            });
+                        });
+                    }
+                });
+        }
+        // Summary and the final import decision are outside the scrolling
+        // list: a filter never changes consent or conceals the total import.
+        let counts = self.manifest_counts();
+        ui.label(
+            RichText::new(format!(
+                "Showing {} of {} staged rows",
+                counts.visible, counts.total
+            ))
+            .strong()
+            .color(crate::PAPER),
+        );
+        ui.label(
+            RichText::new(format!(
+                "{} approved total · {} outside filter",
+                counts.approved, counts.hidden_approved
+            ))
+            .strong()
+            .color(if counts.hidden_approved > 0 {
+                crate::WARN
+            } else {
+                crate::PAPER
+            }),
+        );
+        if counts.hidden_approved > 0 {
+            ui.label(RichText::new("Show all staged rows to review approvals outside the current filter before importing.").small().color(crate::WARN));
+        }
+        if ui
+            .add_enabled(
+                counts.approved > 0,
+                egui::Button::new("Clear draft approvals"),
+            )
+            .clicked()
+        {
+            self.clear_draft_approvals();
+            self.notice =
+                "Draft approvals cleared. Existing imported authorization and plan unchanged."
+                    .into();
+        }
+        ui.label(
+            RichText::new("Clearing draft approvals does not revoke imported authorization.")
+                .small()
+                .color(MUTED),
+        );
+        let replacement_locked = self.replacement_locked(authorization_locked);
+        if replacement_locked {
+            ui.label(RichText::new("Refresh local status (within 60 seconds) and resolve active, busy or uncertain tunnel state before replacing existing authorization. Staging is review-only.").small().color(MUTED));
+        }
+        let counts = self.manifest_counts();
+        if ui
+            .add_enabled(
+                local::game_id_valid(&game)
+                    && !replacement_locked
+                    && counts.approved > 0
+                    && counts.hidden_approved == 0,
+                egui::Button::new("Import reviewed relays"),
+            )
+            .clicked()
+        {
+            imported = self.import_staged(authorization_locked, helper_id, config);
+        }
+        imported
+    }
     fn stage_result(&mut self, result: Result<Vec<ReviewRow>, String>) {
         // A file review is never an authorization change. A failed review
         // discards only the staged rows, not existing imports or plans.
         self.rows.clear();
+        self.reset_manifest_filters();
         self.confirm_revoke = false;
         match result {
-            Ok(rows) => {
+            Ok(mut rows) => {
+                for row in &mut rows {
+                    row.approved = false;
+                }
                 self.manifest_summary = Some(local::manifest_summary(&rows));
                 self.rows = rows;
                 self.notice =
@@ -174,6 +387,10 @@ impl RelayUi {
     ) -> bool {
         if self.session.active().is_some() || self.replacement_locked(authorization_locked) {
             self.notice = "End the pinned plan and resolve active, busy or uncertain tunnel status before replacing authorization.".into();
+            return false;
+        }
+        if self.manifest_counts().hidden_approved > 0 {
+            self.notice = "Show all staged rows to review hidden approvals before importing. Existing authorization and plan retained.".into();
             return false;
         }
         let game = self.game();
@@ -614,7 +831,7 @@ impl RelayUi {
     });
     if self.game_preset==GamePreset::Custom{ui.add(egui::TextEdit::singleline(&mut self.custom_game).desired_width(ui.available_width()).hint_text("Custom game ID (lowercase)"));}
     let game=self.game();
-    if old_game!=game {self.clear_choice(helper_id,config);self.round=None;self.assessment=None;self.invalidate_measurement_review();self.confirm_revoke=false;for row in &mut self.rows{row.approved=false;}changed=true;}
+    if old_game!=game {self.clear_choice(helper_id,config);self.round=None;self.assessment=None;self.invalidate_measurement_review();self.confirm_revoke=false;self.clear_draft_approvals();self.reset_manifest_filters();changed=true;}
     if !local::game_id_valid(&game){ui.label(RichText::new("Use a lowercase game ID.").small().color(MUTED));}
     ui.collapsing("Local configuration help",|ui|{
       ui.label("Proton VPN Free: personal testing only. Export your own authorized configuration; no endpoints or credentials are bundled.");
@@ -624,8 +841,8 @@ impl RelayUi {
       ui.label(RichText::new("Keep private keys in your local configuration file; never paste them in issues or relay lists.").small().color(MUTED));
     });
     ui.collapsing("Import local relay list",|ui|{
-      if ui.add(egui::TextEdit::singleline(&mut self.manifest_path).hint_text("Authorized relay TSV path")).changed() {
-        self.rows.clear(); self.manifest_summary=None; self.confirm_revoke=false;
+      if ui.add(egui::TextEdit::singleline(&mut self.manifest_path).desired_width(ui.available_width()).hint_text("Authorized relay TSV path")).changed() {
+        self.rows.clear(); self.reset_manifest_filters(); self.manifest_summary=None; self.confirm_revoke=false;
       }
       if ui.button("Load for review").clicked(){
        let result=local::read_local_file(Path::new(&self.manifest_path)).and_then(|text|local::stage_manifest(&text));
@@ -639,22 +856,8 @@ impl RelayUi {
       }
       let imported = self.directories.get(&game).map(|d| d.relays_for(&game).count()).unwrap_or(0);
       ui.label(format!("{imported} currently authorized relay(s) for this game"));
-      if !self.rows.is_empty(){
-       ui.label("Syntax validity is not authorization. Review exact metadata; approve only relays with provider permission and independently verified local profiles.");
-       for row in &mut self.rows{
-         ui.group(|ui|{
-           ui.label(format!("{} · {} · {}",row.relay.id,row.relay.provider,local::region_name(row.relay.region)));
-           ui.label(format!("Private probe: {} · Profile: {}",row.relay.probe,row.relay.profile));
-           ui.checkbox(&mut row.approved,format!("I authorize this relay for {game} and verified its local profile"));
-         });
-       }
-       let replacement_locked = self.replacement_locked(authorization_locked);
-       if replacement_locked {
-         ui.label(RichText::new("Refresh local status (within 60 seconds) and resolve active, busy or uncertain tunnel state before replacing existing authorization. Staging is review-only.").small().color(MUTED));
-       }
-       if ui.add_enabled(local::game_id_valid(&game)&&!replacement_locked,egui::Button::new("Import reviewed relays")).clicked(){
-        changed |= self.import_staged(authorization_locked,helper_id,config);
-       }
+      if !self.rows.is_empty() {
+        changed |= self.render_manifest_review(ui,authorization_locked,helper_id,config);
       }
       if imported>0 {
         if authorization_locked {
@@ -1572,6 +1775,264 @@ mod tests {
         assert_eq!(config, "fixture.conf");
         assert!(ui.choice == Choice::Relay("relay-a".into()) && ui.round.is_some());
     }
+    #[test]
+    fn bounded_manifest_filter_counts_and_hidden_approval_import_guard() {
+        let mut model = fixture();
+        let mut helper = "qa".to_owned();
+        let mut config = "fixture.conf".to_owned();
+        model.choice = Choice::Relay("relay-a".into());
+        model.config_confirmed = true;
+        model.recompute_at(1020);
+        let before = model.assessment.clone();
+        let text = (0..64)
+            .map(|i| {
+                format!(
+                    "relay{i}\toperator\t{}\t10.2.0.{}:19090\tprofile{i}",
+                    if i % 2 == 0 { "paris" } else { "marseille" },
+                    i + 1
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        // The source parser accepts the bounded 64 rows; the view never
+        // automatically approves metadata or changes the authorized directory.
+        model.stage_result(local::stage_manifest(&text));
+        assert_eq!(model.rows.len(), 64);
+        assert_eq!(
+            model.manifest_counts(),
+            ManifestCounts {
+                total: 64,
+                visible: 64,
+                approved: 0,
+                hidden_approved: 0
+            }
+        );
+        for index in [0, 1, 63] {
+            model.rows[index].approved = true;
+        }
+        model.manifest_search = " RELAY1 ".into();
+        assert_eq!(
+            model.manifest_counts(),
+            ManifestCounts {
+                total: 64,
+                visible: 11,
+                approved: 3,
+                hidden_approved: 2
+            }
+        );
+        assert!(!model.import_staged(false, &mut helper, &mut config));
+        assert!(model.notice.contains("hidden approvals"));
+        assert!(model.choice == Choice::Relay("relay-a".into()) && model.config_confirmed);
+        assert_eq!(model.assessment, before);
+        assert_eq!(
+            model.directories["cs2"]
+                .relays_for("cs2")
+                .next()
+                .unwrap()
+                .id,
+            "relay-a"
+        );
+        model.reset_manifest_filters();
+        model.manifest_region = Some(Region::Paris);
+        assert_eq!(
+            model.manifest_counts(),
+            ManifestCounts {
+                total: 64,
+                visible: 32,
+                approved: 3,
+                hidden_approved: 2
+            }
+        );
+        model.clear_draft_approvals();
+        assert_eq!(model.manifest_counts().approved, 0);
+        assert_eq!(model.assessment, before);
+        assert!(model.choice == Choice::Relay("relay-a".into()) && model.config_confirmed);
+        model.stage_result(local::stage_manifest(
+            "new\toperator\tparis\t10.2.3.4:19090\tnew-profile",
+        ));
+        assert_eq!(
+            model.manifest_counts(),
+            ManifestCounts {
+                total: 1,
+                visible: 1,
+                approved: 0,
+                hidden_approved: 0
+            }
+        );
+        assert!(model.manifest_region.is_none() && model.manifest_search.is_empty());
+    }
+
+    #[test]
+    fn actual_compact_manifest_filter_preserves_checkbox_approvals_and_clear_is_draft_only() {
+        struct Harness {
+            ctx: egui::Context,
+            model: RelayUi,
+            helper: String,
+            config: String,
+            size: egui::Vec2,
+        }
+        impl Harness {
+            fn frame(&mut self, events: Vec<egui::Event>) -> egui::FullOutput {
+                self.ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, self.size)),
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            egui::ScrollArea::vertical().show(ui, |ui| {
+                                self.model.render_manifest_review(
+                                    ui,
+                                    false,
+                                    &mut self.helper,
+                                    &mut self.config,
+                                );
+                            });
+                        });
+                    },
+                )
+            }
+            fn visible(&self, frame: &egui::FullOutput, label: &str) -> Option<egui::Pos2> {
+                let pos = find_text(frame, label)?;
+                frame
+                    .shapes
+                    .iter()
+                    .any(|shape| {
+                        shape.clip_rect.contains(pos)
+                            && match &shape.shape {
+                                egui::Shape::Text(t) => {
+                                    t.galley.text() == label
+                                        && (t.pos + t.galley.rect.center().to_vec2()) == pos
+                                }
+                                _ => false,
+                            }
+                    })
+                    .then_some(pos)
+                    .filter(|p| p.x > 0.0 && p.x < self.size.x && p.y > 0.0 && p.y < self.size.y)
+            }
+            fn reach(&mut self, label: &str) -> egui::FullOutput {
+                let mut f = self.frame(vec![]);
+                for delta in std::iter::repeat_n(-95.0, 10).chain(std::iter::repeat_n(95.0, 15)) {
+                    if self.visible(&f, label).is_some() {
+                        return f;
+                    }
+                    // Scroll outer controls along the right edge, outside the
+                    // inner list's row content.
+                    let pos = egui::pos2(self.size.x - 8.0, self.size.y * 0.72);
+                    let _ = self.frame(vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::MouseWheel {
+                            unit: egui::MouseWheelUnit::Point,
+                            delta: egui::vec2(0.0, delta),
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ]);
+                    for _ in 0..10 {
+                        f = self.frame(vec![]);
+                    }
+                }
+                assert!(
+                    self.visible(&f, label).is_some(),
+                    "unreachable {label} {:?}",
+                    self.size
+                );
+                f
+            }
+            fn click(&mut self, label: &str) -> egui::FullOutput {
+                let f = self.reach(label);
+                let pos = self.visible(&f, label).unwrap();
+                for pressed in [true, false] {
+                    let _ = self.frame(vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ]);
+                }
+                self.frame(vec![])
+            }
+            fn search(&mut self, text: &str) {
+                let label = if self.model.manifest_search.is_empty() {
+                    "Relay ID / provider / profile".into()
+                } else {
+                    self.model.manifest_search.clone()
+                };
+                let _ = self.click(&label);
+                let _ = self.frame(vec![egui::Event::Key {
+                    key: egui::Key::A,
+                    physical_key: Some(egui::Key::A),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::COMMAND,
+                }]);
+                let _ = self.frame(vec![egui::Event::Text(text.into())]);
+                assert_eq!(self.model.manifest_search, text);
+            }
+        }
+        for size in [egui::vec2(340.0, 430.0) / 1.3, egui::vec2(390.0, 560.0)] {
+            let ctx = egui::Context::default();
+            ctx.style_mut(|style| style.animation_time = 0.0);
+            let mut model = fixture();
+            model.stage_result(local::stage_manifest(
+                "one\toperator\tparis\t10.2.1.1:19090\tprofile-one\ntwo\toperator\tmarseille\t10.2.1.2:19090\tprofile-two\nthree\toperator\tparis\t10.2.1.3:19090\tprofile-three"
+            ));
+            model.choice = Choice::Relay("relay-a".into());
+            model.config_confirmed = true;
+            let mut h = Harness {
+                ctx,
+                model,
+                helper: "qa".into(),
+                config: "fixture.conf".into(),
+                size,
+            };
+            let _ = h.frame(vec![]);
+            h.search("one");
+            let _ = h.click("I authorize one for cs2 and verified its local profile");
+            assert!(h.model.rows[0].approved);
+            h.search("two");
+            assert_eq!(h.model.manifest_counts().hidden_approved, 1);
+            let _ = h.click("I authorize two for cs2 and verified its local profile");
+            assert!(h.model.rows[0].approved && h.model.rows[1].approved);
+            let f = h.reach("2 approved total · 1 outside filter");
+            assert!(h
+                .visible(&f, "2 approved total · 1 outside filter")
+                .is_some());
+            let _ = h.click("Show all staged rows");
+            assert_eq!(h.model.manifest_counts().hidden_approved, 0);
+            let _ = h.click("All staged regions");
+            let _ = h.click("Marseille");
+            assert_eq!(h.model.manifest_region, Some(Region::Marseille));
+            assert_eq!(h.model.manifest_counts().hidden_approved, 1);
+            let _ = h.click("Import reviewed relays");
+            assert_eq!(
+                h.model.directories["cs2"]
+                    .relays_for("cs2")
+                    .next()
+                    .unwrap()
+                    .id,
+                "relay-a"
+            );
+            assert_eq!(h.model.manifest_counts().approved, 2);
+            let _ = h.click("Clear draft approvals");
+            assert!(h.model.rows.iter().all(|row| !row.approved));
+            assert_eq!(
+                h.model.directories["cs2"]
+                    .relays_for("cs2")
+                    .next()
+                    .unwrap()
+                    .id,
+                "relay-a"
+            );
+            assert!(h.model.choice == Choice::Relay("relay-a".into()) && h.model.config_confirmed);
+            assert_eq!(h.helper, "qa");
+            assert_eq!(h.config, "fixture.conf");
+        }
+    }
+
     #[test]
     fn actual_native_review_copy_and_confirmed_per_game_revocation() {
         struct Harness {
