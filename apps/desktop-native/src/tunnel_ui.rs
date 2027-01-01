@@ -134,6 +134,13 @@ impl TunnelUi {
         self.consent = true;
         self.probe = true;
     }
+    #[cfg(all(test, not(feature = "tray"), target_os = "linux"))]
+    pub(crate) fn fixture_gallery_ready(&mut self) {
+        self.fixture_ready_session();
+        self.consent = false;
+        self.probe = false;
+    }
+
     #[cfg(all(test, not(feature = "tray")))]
     pub(crate) fn fixture_readiness(&self) -> (bool, bool, bool) {
         (self.can_connect(), self.consent, self.probe)
@@ -446,7 +453,7 @@ impl TunnelUi {
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("●").color(color));
+                    ui.label(RichText::new("•").color(color));
                     ui.label(RichText::new(status).size(11.5).strong().color(color));
                     if self.busy {
                         ui.spinner();
@@ -481,7 +488,7 @@ impl TunnelUi {
             });
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("●").color(MINT).small());
+            ui.label(RichText::new("•").color(MINT).small());
             ui.label(RichText::new("No account required").small().color(MUTED));
             ui.label(RichText::new("·").color(MUTED));
             ui.label(RichText::new("No hosted relays yet").small().color(MUTED));

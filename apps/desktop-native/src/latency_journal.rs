@@ -208,7 +208,7 @@ impl Session {
         );
         if matches!(c.verdict, Verdict::LowerInThisSample | Verdict::NoClearGain) {
             report.push_str(&format!(
-                "\nLower direct median − tunnel median: {:+.1} ms",
+                "\nLower direct median - tunnel median: {:+.1} ms",
                 c.conservative_gain_ms
             ));
         }
@@ -717,8 +717,8 @@ mod tests {
             Verdict::LowerInThisSample
         );
         assert!(good.summary().unwrap().contains("+10.0 ms"));
-        assert!(!bad.summary().unwrap().contains("median −"));
-        assert!(!disconnected.summary().unwrap().contains("median −"));
+        assert!(!bad.summary().unwrap().contains("median -"));
+        assert!(!disconnected.summary().unwrap().contains("median -"));
         let report = redacted_report(&[good, disconnected]).unwrap();
         assert!(report.contains("2024-01-01 00:00 UTC"));
         assert!(report.contains("Not specified"));
