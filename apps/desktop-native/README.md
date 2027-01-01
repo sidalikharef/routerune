@@ -150,6 +150,10 @@ The application creates no system configuration, services or autostart entries. 
 ## Future authenticated helper boundary
 
 The optional game-route planner still accepts only validated dry-run output. The separate Linux personal test uses NetworkManager as the existing OS privilege boundary. A game-specific adapter still needs authenticated helper operations and real-device rollback acceptance. The separate Windows service controller does not enable game-specific route Apply.
+## First-time local profile guide
+
+Connection shows a compact three-step manual guide when no eligible profile is observed; otherwise expand **First-time setup**. It explains platform-specific prerequisites (Linux NetworkManager/WireGuard or the official signed Windows WireGuard client with dedicated manual service), preparing your own authorized profile, and reviewing the already observed local inspection. Back/Next simply navigate text; they do not mark prerequisites completed, install software, modify profiles, refresh discovery or request a tunnel. The final step uses the current typed eligibility guidance and **Return to profile controls** only scrolls/focuses the existing controls. Managed or uncertain recovery always takes precedence. No hosted relays, credentials or latency guarantees are provided.
+
 ## Why Connect is unavailable
 
 The **Next step** beneath Connect reports one prioritized observed prerequisite: pending local operation, unavailable or expired inspection, conflicting tunnel, no eligible profile, required setup, missing/invalid selection or explicit authorization. It uses the same eligibility evaluator as the button; no extra scan or network operation is run. A ready state only means the request can be made; OS authorization and activation must still succeed. Active or uncertain managed sessions keep their separate Disconnect/recovery controls. The redacted diagnostics and support snapshot include a fixed readiness category, not the profile identity, operating-system errors or credentials.
