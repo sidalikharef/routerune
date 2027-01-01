@@ -223,7 +223,16 @@ Connect starts with CS2 and a Direct / no route applied selection. Choose a cust
 2. Review the exact staged metadata and explicitly check the relays you have provider permission to use and whose matching local WireGuard profile you have independently verified. Click **Import reviewed relays** for the selected game. The directory library validates exact approval, uniqueness, identifiers and private addresses. Unchecked rows are excluded. Switching games requires separate authorization; approved metadata remains only in this process, not on disk.
 3. Choose a manual local profile (unmeasured) or an imported relay. Use the matching local configuration path; its private key stays in the user's own file, not the list, app repository, or logs. The separate local helper instance ID must be 1–10 lowercase ASCII letters/numbers, because directory slugs are not necessarily valid namespace names. Changing the selected game/region/relay clears the previous config association.
 4. Optional: import authorized actual target RTT measurement data through **Local measurement evidence**. The preview performs no probe itself. See JSON structure below. Compare only the same exact game, IP/port, protocol and method against direct baseline in the same fresh round. Relay TCP handshakes never count as authorized target RTT. The displayed policy score includes median, jitter and packet-loss penalty, and is not a ping measurement. No comparable evidence means direct/default or no measured route; there are no simulated speeds or ping figures. Expand **Evidence breakdown** to see each approved candidate and its eligibility reason, or median RTT, jitter penalty, loss and total heuristic score. The visible report refreshes on the local clock even with a pinned session; evidence older than five minutes becomes ineligible and the recommendation falls back to direct. Using a recommendation still requires an explicit click and revalidation. A changed recommendation never changes an existing plan, profile or pinned session automatically.
-5. **Pin planned session** freezes game, region, selected relay/manual profile and local config path until **End pinned session**. This is a local preview state, not confirmation of a connected tunnel. It never automatically changes routes mid-match or after receiving other measurements. Actual game-route Apply remains disabled.
+5. **Plan review** shows the selected game, preferred region, route type and
+prioritized missing prerequisite. The same typed validation governs pinning
+and helper previews: invalid game, unapproved relay or invalid helper IDs
+cannot preview. Direct can pin without a configuration; connect preview and
+non-direct pin need explicitly reviewed local configuration, while an offline
+disconnect preview needs only a valid non-direct selection and helper ID.
+On explicit pin the already selected file must still resolve to a regular file;
+no contents or background checks are added. The visible pinned review reads
+back its frozen game/region/selection and helper association, not a connection.
+**Pin planned session** freezes game, region, selected relay/manual profile and local config path until **End pinned session**. This is a local preview state, not confirmation of a connected tunnel. It never automatically changes routes mid-match or after receiving other measurements. Actual game-route Apply remains disabled.
 
 ### Redacted helper dry-run review
 
