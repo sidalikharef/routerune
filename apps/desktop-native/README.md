@@ -229,6 +229,10 @@ This development mode connects an explicitly authorized, dedicated **existing** 
 
 Windows service acceptance uses a signed official MSI, fresh test keys and two local loopback peers in a disposable GitHub-hosted runner. No game server, public relay, user credential or broad routing change is involved. A real Riot ping improvement requires repeated observations on the owner's actual connection and a supported game OS. Riot recommends avoiding VPNs; no anti-cheat workarounds, game injection, or default route-specific optimization are claimed.
 
+## Local support snapshot
+
+In **Contact us → Local support snapshot**, select build identity and/or observed connection readiness/activity (both selected initially), optionally include anonymous route evidence (off by default), then choose **Copy support snapshot**. The versioned JSON uses compile-time build identity and the existing redacted diagnostic projection. An optional evidence section is evaluated again at the exact click and explicitly reports unavailable evidence if none is loaded. It does not modify a pinned plan, make a connection, refresh discovery, inspect saved journals or send data. It contains no relay/profile identifiers, host information, raw OS errors, addresses, raw samples or credentials. Review before sharing; this is not a signature, performance assertion or new traffic test.
+
 ## Founder and community
 
 [Sid-Ali Kharef](https://sidalikharef.cc) — Founder, Project Lead & Core Maintainer. The Contact tab links to the maintainer, [LinkedIn](https://www.linkedin.com/in/sid-ali-kharef-b5195419b/), GitHub and the [RouteRune Discord](https://discord.gg/av6QbXYv9). Community discussion is open, but it does not grant access to hosted relays or provide support commitments. If the link expires, request an updated one on [GitHub Issues](https://github.com/sidalikharef/routerune/issues). Security reports follow [SECURITY.md](../../SECURITY.md), not Discord.

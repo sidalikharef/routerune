@@ -5,6 +5,7 @@ mod guided_capture_ui;
 mod latency_journal_ui;
 mod ping_ui;
 mod relay_ui;
+mod support_snapshot_ui;
 mod tunnel_ui;
 use eframe::egui::{self, Color32, RichText, ViewportCommand};
 use routerune_desktop_native::{Action, Plan};
@@ -71,6 +72,7 @@ struct App {
     relay_ui: relay_ui::RelayUi,
     tunnel_ui: tunnel_ui::TunnelUi,
     ping_ui: ping_ui::PingUi,
+    support_ui: support_snapshot_ui::SupportUi,
     config: String,
     helper: PathBuf,
     release_origin: Option<String>,
@@ -154,6 +156,7 @@ impl App {
             relay_ui: relay_ui::RelayUi::default(),
             tunnel_ui: tunnel_ui::TunnelUi::default(),
             ping_ui: ping_ui::PingUi::default(),
+            support_ui: support_snapshot_ui::SupportUi::default(),
             config: String::new(),
             helper: std::env::var_os("ROUTERUNE_HELPER")
                 .map(PathBuf::from)
@@ -367,7 +370,7 @@ impl App {
             ui.label(RichText::new(&self.release_notice).small().color(MUTED));
         }
     }
-    fn contact(ui: &mut egui::Ui) {
+    fn contact(&mut self, ui: &mut egui::Ui) {
         ui.label(RichText::new("Contact RouteRune").strong().size(17.0));
         ui.label("Open-source software • Apache-2.0");
         let identity = routerune_desktop_native::build_identity::BuildIdentity::current();
@@ -403,6 +406,7 @@ impl App {
                     .color(MUTED),
                 );
             });
+        self.support_ui.render(ui, &self.tunnel_ui, &self.relay_ui);
         ui.label(RichText::new("About the maintainer").strong());
         ui.label("Sid-Ali Kharef — Founder, Project Lead & Core Maintainer");
         ui.hyperlink_to("Portfolio", "https://sidalikharef.cc");
@@ -594,7 +598,7 @@ impl App {
                     .show(ui, |ui| match self.tab {
                         Tab::Connect => self.connect(ui, ctx),
                         Tab::Updates => self.updates(ui, ctx),
-                        Tab::Contact => Self::contact(ui),
+                        Tab::Contact => self.contact(ui),
                     });
             });
     }
@@ -1108,5 +1112,56 @@ mod workspace_tests {
         let _ = draw(&ctx, &mut app, logical, vec![]);
         scroll_to_control(&ctx, &mut app, logical, "Copy build details");
         assert_eq!(app.tab, Tab::Contact);
+    }
+    #[test]
+    fn compact_contact_support_snapshot_is_reachable_and_keeps_drafts() {
+        for size in [egui::vec2(340.0, 430.0), egui::vec2(390.0, 560.0)] {
+            let ctx = egui::Context::default();
+            let mut app = App::new(&ctx);
+            app.tab = Tab::Contact;
+            app.ping_ui.fixture_draft("private benchmark draft");
+            app.tunnel_ui.fixture_uncertain_session();
+            app.config = "private-owner.conf".into();
+            let _ = draw(&ctx, &mut app, size, vec![]);
+            scroll_to_control(&ctx, &mut app, size, "Local support snapshot");
+            let f = draw(&ctx, &mut app, size, vec![]);
+            let _ = click(&ctx, &mut app, size, &f, "Local support snapshot");
+            scroll_to_control(&ctx, &mut app, size, "Copy support snapshot");
+            let f = draw(&ctx, &mut app, size, vec![]);
+            let pos = visible_text_pos(&f, "Copy support snapshot", size).unwrap();
+            let event = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let _ = draw(
+                &ctx,
+                &mut app,
+                size,
+                vec![egui::Event::PointerMoved(pos), event(true)],
+            );
+            let copied = draw(&ctx, &mut app, size, vec![event(false)]);
+            let raw = copied
+                .platform_output
+                .commands
+                .iter()
+                .find_map(|cmd| match cmd {
+                    egui::OutputCommand::CopyText(text) => Some(text),
+                    _ => None,
+                })
+                .unwrap();
+            assert!(
+                !raw.contains("private benchmark draft")
+                    && !raw.contains("private-owner.conf")
+                    && !raw.contains("synthetic-fixture")
+            );
+            assert!(app.tunnel_ui.blocks_quit());
+            assert_eq!(
+                app.ping_ui.fixture_draft_values(),
+                ("private benchmark draft", "71 72 73")
+            );
+            assert_eq!(app.config, "private-owner.conf");
+        }
     }
 }
