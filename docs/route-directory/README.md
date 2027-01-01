@@ -24,6 +24,13 @@ commands, credentials or URLs. Public WireGuard endpoint and private keys stay
 in the separately managed local WireGuard configuration. The manifest contains
 no public endpoint.
 
+The reusable `validate_manifest()` function checks metadata before authorization
+and reports a fixed category and source line without echoing input. Both staging
+and final import use it, including duplicate relay and profile identifiers.
+Validation alone never approves relays. The native preview stages files separately
+from existing authorizations: malformed files and failed imports leave prior
+plans intact, and explicit revocation only removes local per-game planning state.
+
 An application must **explicitly import and approve** each entry independently:
 inspect the locally owned profile, verify that the operator has permission
 to use the relay for that game, inspect private probe address and associated
