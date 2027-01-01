@@ -29,7 +29,10 @@ impl GuidedUi {
     pub fn invalidate_replace(&mut self) {
         self.confirm_replace = false;
     }
-    fn reset_draft(&mut self) {
+    pub(crate) fn has_unsaved_readings(&self) -> bool {
+        !self.reading.trim().is_empty() || self.capture.counts().iter().any(|&n| n > 0)
+    }
+    pub(crate) fn reset_draft(&mut self) {
         self.capture.reset();
         self.reading.clear();
         self.notice.clear();
@@ -334,5 +337,19 @@ mod tests {
         assert_eq!(b, ["60"; 10].join(" "));
         assert_eq!(c, ["82"; 10].join(" "));
         assert_eq!(h.model.capture.phase(), Phase::Setup);
+    }
+    #[test]
+    fn empty_guided_setup_is_not_unsaved_work_but_readings_are() {
+        let mut ui = GuidedUi::default();
+        assert!(!ui.has_unsaved_readings());
+        ui.capture.start(10, None).unwrap();
+        assert!(!ui.has_unsaved_readings());
+        ui.reading = "73".into();
+        assert!(ui.has_unsaved_readings());
+        ui.reading.clear();
+        ui.capture.log("73", Instant::now()).unwrap();
+        assert!(ui.has_unsaved_readings());
+        ui.reset_draft();
+        assert!(!ui.has_unsaved_readings());
     }
 }
