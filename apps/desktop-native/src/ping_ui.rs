@@ -6,7 +6,10 @@ use crate::{
     CARD, MINT, MUTED, PAPER, WARN,
 };
 use eframe::egui::{self, RichText};
-use routerune_desktop_native::ping_compare::{self, RoundIssue, RoundQuality, Stats, Verdict};
+use routerune_desktop_native::{
+    latency_journal::{GameTag, RegionTag, Session},
+    ping_compare::{self, RoundIssue, RoundQuality, Stats, Verdict},
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CompareJump {
@@ -19,6 +22,48 @@ enum CompareJump {
 fn jump_to(response: &egui::Response) {
     response.request_focus();
     response.scroll_to_me_animation(Some(egui::Align::TOP), egui::style::ScrollAnimation::none());
+}
+
+/// Temporary exact review of only the current comparison. The separate
+/// capture/import drafts and saved journal are deliberately outside its scope.
+struct ClearCurrentReview {
+    region: String,
+    rounds: [String; 3],
+    comparable: bool,
+    disconnected: bool,
+    quality: RoundQuality,
+    capture_applied: bool,
+    journal: (GameTag, RegionTag, Option<Session>),
+}
+
+impl ClearCurrentReview {
+    fn from_current(current: &PingUi) -> Self {
+        Self {
+            region: current.region.clone(),
+            rounds: [
+                current.before.clone(),
+                current.tunnel.clone(),
+                current.after.clone(),
+            ],
+            comparable: current.comparable,
+            disconnected: current.disconnected,
+            quality: current.quality,
+            capture_applied: current.capture_applied,
+            journal: current.journal.current_review_state(),
+        }
+    }
+
+    fn matches(&self, current: &PingUi) -> bool {
+        self.region == current.region
+            && self.rounds[0] == current.before
+            && self.rounds[1] == current.tunnel
+            && self.rounds[2] == current.after
+            && self.comparable == current.comparable
+            && self.disconnected == current.disconnected
+            && self.quality == current.quality
+            && self.capture_applied == current.capture_applied
+            && self.journal == current.journal.current_review_state()
+    }
 }
 
 #[derive(Default)]
@@ -35,6 +80,8 @@ pub struct PingUi {
     csv_import: CsvImportUi,
     capture_applied: bool,
     jump: Option<CompareJump>,
+    clear_review: Option<ClearCurrentReview>,
+    clear_review_invalidated: bool,
 }
 
 fn round(ui: &mut egui::Ui, label: &str, raw: &mut String) -> bool {
@@ -90,7 +137,18 @@ impl PingUi {
             || self.csv_import.has_pending_paste()
             || self.journal.has_pending_paste()
     }
-    pub(crate) fn discard_session_work(&mut self) {
+    fn has_clearable_current(&self) -> bool {
+        self.comparable
+            || self.disconnected
+            || self.quality.blocked()
+            || self.capture_applied
+            || [&self.region, &self.before, &self.tunnel, &self.after]
+                .iter()
+                .any(|value| !value.is_empty())
+            || self.journal.current_review_state() != (GameTag::Private, RegionTag::Private, None)
+    }
+
+    fn clear_current(&mut self) {
         self.region.clear();
         self.before.clear();
         self.tunnel.clear();
@@ -100,9 +158,69 @@ impl PingUi {
         self.quality = RoundQuality::default();
         self.capture_applied = false;
         self.journal.reset_current();
+        self.guided.invalidate_replace();
+        self.csv_import.invalidate_replace();
+        self.clear_review = None;
+        self.clear_review_invalidated = false;
+    }
+
+    pub(crate) fn discard_session_work(&mut self) {
+        // The application quit dialog has already explicitly authorized
+        // discarding all temporary work; do not stack the current-only prompt.
+        self.clear_current();
         self.journal.discard_pending_paste();
         self.guided.reset_draft();
         self.csv_import.discard_paste();
+    }
+
+    fn clear_current_controls(&mut self, ui: &mut egui::Ui) {
+        if self
+            .clear_review
+            .as_ref()
+            .is_some_and(|review| !review.matches(self))
+        {
+            self.clear_review = None;
+            self.clear_review_invalidated = true;
+        }
+        if self.clear_review.is_some() {
+            ui.label(RichText::new("Clear the current comparison? Entered readings, label and flags will be lost. Saved journal comparisons and separate capture/CSV drafts stay unchanged.").small().color(WARN));
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Keep current readings").clicked() {
+                    self.clear_review = None;
+                    self.clear_review_invalidated = false;
+                }
+                if ui.button("Discard current readings").clicked() {
+                    // Revalidate the exact reviewed current draft immediately
+                    // before clearing; no earlier confirmation is reusable.
+                    if let Some(review) = self.clear_review.take() {
+                        if review.matches(self) {
+                            self.clear_current();
+                        } else {
+                            self.clear_review_invalidated = true;
+                        }
+                    }
+                }
+            });
+        } else {
+            if self.clear_review_invalidated {
+                ui.label(
+                    RichText::new("Current comparison changed. Review it again before clearing.")
+                        .small()
+                        .color(WARN),
+                );
+            }
+            if ui
+                .add_enabled(
+                    self.has_clearable_current(),
+                    egui::Button::new("Clear current comparison"),
+                )
+                .clicked()
+            {
+                self.clear_review = Some(ClearCurrentReview::from_current(self));
+                self.clear_review_invalidated = false;
+                ui.ctx().request_repaint();
+            }
+        }
     }
 
     #[cfg(all(test, not(feature = "tray")))]
@@ -442,19 +560,7 @@ impl PingUi {
         }
 
         ui.label(RichText::new("Raw observations stay in memory. Saving is optional and keeps validated aggregates only. This is not a route recommendation, packet-loss estimate or guaranteed performance gain.").small().color(MUTED));
-        if ui.button("Clear current comparison").clicked() {
-            self.region.clear();
-            self.before.clear();
-            self.tunnel.clear();
-            self.after.clear();
-            self.comparable = false;
-            self.disconnected = false;
-            self.quality = RoundQuality::default();
-            self.journal.reset_current();
-            self.guided.invalidate_replace();
-            self.csv_import.invalidate_replace();
-            self.capture_applied = false;
-        }
+        self.clear_current_controls(ui);
         let history = self.journal.history(ui);
         if target == Some(CompareJump::History) {
             jump_to(&history);
@@ -682,7 +788,9 @@ mod tests {
             let f = click(&mut model, &f, "Direct before: Not marked");
             let f = click(&mut model, &f, "Conditions changed");
             assert!(model.quality.blocked() && model.has_unsaved_work());
-            let _ = click(&mut model, &f, "Clear current comparison");
+            let f = click(&mut model, &f, "Clear current comparison");
+            assert!(model.quality.blocked() && model.has_unsaved_work());
+            let _ = click(&mut model, &f, "Discard current readings");
             assert!(!model.quality.blocked() && !model.has_unsaved_work());
         }
     }
@@ -792,6 +900,160 @@ mod tests {
             assert_eq!(
                 (&model.before, &model.tunnel, &model.after),
                 (&before, &tunneled, &after)
+            );
+        }
+    }
+
+    #[test]
+    fn current_clear_requires_exact_review_cancel_and_stale_edits_preserve_separate_work() {
+        for width in [260.0, 340.0, 390.0] {
+            let ctx = egui::Context::default();
+            let before = ["80"; 10].join(" ");
+            let tunneled = ["110"; 10].join(" ");
+            let after = ["82"; 10].join(" ");
+            let mut model = PingUi {
+                region: "Synthetic current clear fixture".into(),
+                before: before.clone(),
+                tunnel: tunneled.clone(),
+                after: after.clone(),
+                disconnected: true,
+                ..Default::default()
+            };
+            model.quality.mark(1, RoundIssue::Interrupted);
+            model.guided.fixture_current_clear_draft();
+            model.csv_import.fixture_current_clear_draft();
+            model.journal.fixture_history_for_current_clear();
+            let (saved_history, pending_journal_paste) = model.journal.fixture_history_state();
+            let saved_history = saved_history.to_vec();
+            let pending_journal_paste = pending_journal_paste.to_owned();
+            let (reading_counts, pending_reading, _) = model.guided.fixture_current_clear_state();
+            let pending_reading = pending_reading.to_owned();
+            let (csv, _, _, _) = model.csv_import.fixture_current_clear_state();
+            let csv = csv.to_owned();
+            let mut time = 0.0;
+            let mut draw = |model: &mut PingUi, events: Vec<egui::Event>| {
+                time += 0.3;
+                ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(width, 2200.0),
+                        )),
+                        time: Some(time),
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| model.render(ui));
+                    },
+                )
+            };
+            fn find(f: &egui::FullOutput, label: &str) -> Option<egui::Pos2> {
+                fn shape(s: &egui::Shape, label: &str) -> Option<egui::Pos2> {
+                    match s {
+                        egui::Shape::Text(t) if t.galley.text() == label => {
+                            Some(t.pos + t.galley.rect.center().to_vec2())
+                        }
+                        egui::Shape::Vec(items) => items.iter().find_map(|s| shape(s, label)),
+                        _ => None,
+                    }
+                }
+                f.shapes.iter().find_map(|s| shape(&s.shape, label))
+            }
+            fn pointer(at: egui::Pos2, pressed: bool) -> egui::Event {
+                egui::Event::PointerButton {
+                    pos: at,
+                    pressed,
+                    button: egui::PointerButton::Primary,
+                    modifiers: egui::Modifiers::NONE,
+                }
+            }
+            let _ = draw(&mut model, vec![]);
+            let frame = draw(&mut model, vec![]);
+            let clear = "Clear current comparison";
+            let discard = "Discard current readings";
+            let keep = "Keep current readings";
+            let click =
+                |draw: &mut dyn FnMut(&mut PingUi, Vec<egui::Event>) -> egui::FullOutput,
+                 model: &mut PingUi,
+                 frame: &egui::FullOutput,
+                 label: &str| {
+                    let at = find(frame, label).unwrap_or_else(|| panic!("Missing {label}"));
+                    assert!(at.x > 0.0 && at.x < width);
+                    let _ = draw(
+                        model,
+                        vec![egui::Event::PointerMoved(at), pointer(at, true)],
+                    );
+                    let _ = draw(model, vec![pointer(at, false)]);
+                    draw(model, vec![])
+                };
+            let unchanged = |model: &PingUi| {
+                assert_eq!(
+                    (&model.before, &model.tunnel, &model.after),
+                    (&before, &tunneled, &after)
+                );
+                assert!(model.quality.blocked() && model.disconnected);
+                assert_eq!(
+                    model.journal.fixture_history_state(),
+                    (saved_history.as_slice(), pending_journal_paste.as_str())
+                );
+            };
+            let frame = click(&mut draw, &mut model, &frame, clear);
+            assert!(model.clear_review.is_some());
+            unchanged(&model);
+            let frame = click(&mut draw, &mut model, &frame, keep);
+            assert!(model.clear_review.is_none());
+            unchanged(&model);
+            let frame = click(&mut draw, &mut model, &frame, clear);
+            assert!(model.clear_review.is_some());
+            let current_label = model.region.clone();
+            let at = find(&frame, &current_label).unwrap();
+            let _ = draw(
+                &mut model,
+                vec![egui::Event::PointerMoved(at), pointer(at, true)],
+            );
+            let _ = draw(&mut model, vec![pointer(at, false)]);
+            let frame = draw(&mut model, vec![egui::Event::Text("x".into())]);
+            assert_ne!(
+                model.region, current_label,
+                "actual entry edit must change label"
+            );
+            assert!(model.clear_review.is_none() && model.clear_review_invalidated);
+            assert!(find(&frame, discard).is_none());
+            assert!(find(
+                &frame,
+                "Current comparison changed. Review it again before clearing."
+            )
+            .is_some());
+            unchanged(&model);
+
+            let frame = click(&mut draw, &mut model, &frame, clear);
+            assert!(model.clear_review.as_ref().unwrap().matches(&model));
+            let _ = click(&mut draw, &mut model, &frame, discard);
+            assert!(!model.has_clearable_current());
+            assert!(!model.quality.blocked() && !model.disconnected && !model.comparable);
+            assert!(
+                model.before.is_empty()
+                    && model.tunnel.is_empty()
+                    && model.after.is_empty()
+                    && model.region.is_empty()
+            );
+            assert!(!model.journal.current_saved());
+            assert_eq!(
+                model.journal.fixture_history_state(),
+                (saved_history.as_slice(), pending_journal_paste.as_str())
+            );
+            assert_eq!(
+                model.guided.fixture_current_clear_state(),
+                (reading_counts, pending_reading.as_str(), false)
+            );
+            assert_eq!(
+                model.csv_import.fixture_current_clear_state(),
+                (csv.as_str(), true, true, false)
+            );
+            assert!(
+                model.has_unsaved_work(),
+                "separate drafts are still pending"
             );
         }
     }

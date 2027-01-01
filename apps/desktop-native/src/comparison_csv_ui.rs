@@ -12,6 +12,24 @@ pub(crate) struct CsvImportUi {
 }
 
 impl CsvImportUi {
+    #[cfg(test)]
+    pub(crate) fn fixture_current_clear_draft(&mut self) {
+        self.raw = format!("{HEADER}\n{}", ["80,90,82"; 10].join("\n"));
+        self.reviewed = Some(comparison_csv::review(&self.raw).unwrap());
+        self.authorized = true;
+        self.replace = true;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fixture_current_clear_state(&self) -> (&str, bool, bool, bool) {
+        (
+            &self.raw,
+            self.reviewed.is_some(),
+            self.authorized,
+            self.replace,
+        )
+    }
+
     pub(crate) fn has_pending_paste(&self) -> bool {
         !self.raw.trim().is_empty()
     }
