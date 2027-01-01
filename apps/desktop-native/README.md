@@ -34,6 +34,12 @@ The existing optional game-route planner invokes only `routerune connect --id ID
 
 Release signup is entirely optional. Set ROUTERUNE_RELEASE_URL to the trusted HTTPS origin of the Go release-mail service. Until configured, submission is disabled. An explicit opt-in posts only email and consent to /subscribe. Accepted 202 means request accepted, not email delivery or confirmed enrollment. Email is not persisted by this client. The backend is not deployed or delivery-verified. No mandatory accounts, tracking, billing, telemetry, or credentials.
 
+### Guided manual capture
+
+Expand **Guided manual capture** in the Ping comparison area. Choose 10–60 readings per round and optionally a local interval cue, then manually type the observed RTT and press Enter or **Add reading**. The cue only displays elapsed local time; it never triggers sample collection, connects/disconnects a tunnel, inspects game traffic, or creates readings. Explicitly finish each direct-before, tunnel, and direct-after round only after reaching equal sample counts. Undo the last reading or discard the temporary draft without changing the existing comparison.
+
+On review choose **Use captured readings**. Replacing existing pasted measurements requires explicit confirmation; the game/region label remains unchanged. The normal comparison still requires a separate confirmation of comparable conditions; check whether a connection problem occurred. The existing paste workflow stays available. Raw readings and guided state remain in memory, and saving the validated aggregate journal is still optional.
+
 ### Visual manual comparison history
 
 Open **Saved local comparisons**, load the journal, and use game/region tag filters to find relevant past tests. **Three-round chart** shows the exact saved median, p95 and sample count for direct-before, tunnel and direct-after, on a shared zero-based scale up to that session's highest p95. The chart opens on the first visible session; additional sessions expand individually. Its values are manual observations, not proof of latency improvement or a comparable trend across sessions. Optional tags do not verify matching server/mode/network conditions.

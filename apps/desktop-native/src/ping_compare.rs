@@ -24,6 +24,13 @@ pub struct Comparison {
     pub conservative_gain_ms: f64,
     pub verdict: Verdict,
 }
+/// Parse one manually observed integer RTT; shared by pasted and guided entry.
+pub fn parse_reading(raw: &str) -> Result<u32, &'static str> {
+    raw.parse::<u32>()
+        .ok()
+        .filter(|n| (1..=10000).contains(n))
+        .ok_or("Use numeric ping values from 1 to 10000 ms.")
+}
 pub fn stats(raw: &str) -> Result<Stats, &'static str> {
     if raw.len() > 2048 {
         return Err("Sample text is too long.");
@@ -31,12 +38,7 @@ pub fn stats(raw: &str) -> Result<Stats, &'static str> {
     let mut values = raw
         .split(|c: char| c.is_whitespace() || c == ',')
         .filter(|s| !s.is_empty())
-        .map(|s| {
-            s.parse::<u32>()
-                .ok()
-                .filter(|n| (1..=10000).contains(n))
-                .ok_or("Use numeric ping values from 1 to 10000 ms.")
-        })
+        .map(parse_reading)
         .collect::<Result<Vec<_>, _>>()?;
     if !(10..=60).contains(&values.len()) {
         return Err("Enter 10–60 observations in each round.");
