@@ -34,6 +34,12 @@ The existing optional game-route planner invokes only `routerune connect --id ID
 
 Release signup is entirely optional. Set ROUTERUNE_RELEASE_URL to the trusted HTTPS origin of the Go release-mail service. Until configured, submission is disabled. An explicit opt-in posts only email and consent to /subscribe. Accepted 202 means request accepted, not email delivery or confirmed enrollment. Email is not persisted by this client. The backend is not deployed or delivery-verified. No mandatory accounts, tracking, billing, telemetry, or credentials.
 
+### Visual manual comparison history
+
+Open **Saved local comparisons**, load the journal, and use game/region tag filters to find relevant past tests. **Three-round chart** shows the exact saved median, p95 and sample count for direct-before, tunnel and direct-after, on a shared zero-based scale up to that session's highest p95. The chart opens on the first visible session; additional sessions expand individually. Its values are manual observations, not proof of latency improvement or a comparable trend across sessions. Optional tags do not verify matching server/mode/network conditions.
+
+Choose **Copy visible redacted reports** to copy the currently filtered set, or the existing **Copy all redacted reports** for the full journal. Resetting filters only resets the view; no additional storage, raw readings, external traffic or automatic exports are introduced.
+
 ## Build and test
 
 Use Rust stable and Cargo. From this directory:
