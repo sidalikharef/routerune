@@ -402,6 +402,7 @@ impl App {
     fn return_to_connection(&mut self) {
         self.tab = Tab::Connect;
         self.workspace = ConnectWorkspace::Connection;
+        self.tunnel_ui.request_recovery_jump();
     }
     fn connect(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         match self.workspace {
@@ -423,7 +424,11 @@ impl App {
             }
         });
         if let Some(workspace) = shortcut {
-            self.workspace = workspace;
+            if workspace == ConnectWorkspace::Connection {
+                self.return_to_connection();
+            } else {
+                self.workspace = workspace;
+            }
         }
         egui::Frame::new()
             .fill(CARD)
@@ -448,8 +453,12 @@ impl App {
                             "Optional offline route planning only · Alt+3",
                         ),
                     ] {
-                        ui.selectable_value(&mut self.workspace, workspace, label)
+                        let response = ui
+                            .selectable_value(&mut self.workspace, workspace, label)
                             .on_hover_text(hint);
+                        if response.clicked() && workspace == ConnectWorkspace::Connection {
+                            self.return_to_connection();
+                        }
                     }
                     if self.workspace == ConnectWorkspace::Compare {
                         self.ping_ui.navigation_menu(ui);
@@ -984,7 +993,7 @@ impl App {
                             .selectable_value(&mut self.tab, Tab::Connect, "Connect")
                             .on_hover_text("Connection controls · Ctrl+1");
                         if connect.clicked() {
-                            self.workspace = ConnectWorkspace::Connection;
+                            self.return_to_connection();
                         }
                         let updates = ui
                             .selectable_value(&mut self.tab, Tab::Updates, "Subscribe")
@@ -1026,15 +1035,22 @@ impl App {
                 });
                 ui.separator();
                 let height = ui.available_height().max(1.0);
-                egui::ScrollArea::vertical()
+                let mut content = egui::ScrollArea::vertical()
                     .id_salt((self.tab, self.workspace))
                     .auto_shrink([false, false])
-                    .max_height(height)
-                    .show(ui, |ui| match self.tab {
-                        Tab::Connect => self.connect(ui, ctx),
-                        Tab::Updates => self.updates(ui, ctx),
-                        Tab::Contact => self.contact(ui),
-                    });
+                    .max_height(height);
+                if self.tab == Tab::Connect && self.workspace == ConnectWorkspace::Connection {
+                    if let Some(offset) = self.tunnel_ui.recovery_scroll_offset() {
+                        // First layout the actual control from offset zero,
+                        // then apply its measured focus position exactly once.
+                        content = content.vertical_scroll_offset(offset);
+                    }
+                }
+                content.show(ui, |ui| match self.tab {
+                    Tab::Connect => self.connect(ui, ctx),
+                    Tab::Updates => self.updates(ui, ctx),
+                    Tab::Contact => self.contact(ui),
+                });
             });
         self.render_quit_confirmation(ctx);
     }
@@ -1373,13 +1389,109 @@ mod workspace_tests {
         assert_eq!(app.workspace, ConnectWorkspace::Connection);
         assert_eq!(app.tab, Tab::Connect);
         assert!(app.tunnel_ui.blocks_quit());
-        assert!(text_pos(&f, "RECOVERY REQUIRED").is_some());
+        // Return now reveals the actual action rather than merely the
+        // status heading, which can be above the compact scroll viewport.
+        assert!(visible_text_pos(&f, "Disconnect", size).is_some());
+        assert!(app.tunnel_ui.fixture_recovery_idle());
         let _ = click(&ctx, &mut app, size, &f, "Relay plan");
         assert_eq!(app.workspace, ConnectWorkspace::RelayPlan);
         app.handle_blocked_close(&ctx, true);
         assert_eq!(app.workspace, ConnectWorkspace::Connection);
         assert!(app.tunnel_ui.blocks_quit());
     }
+    #[test]
+    fn recovery_jump_returns_to_actual_disconnect_once_at_compact_zoom() {
+        for scale in [1.0, 1.30] {
+            let ctx = egui::Context::default();
+            let mut app = App::new(&ctx);
+            ctx.set_zoom_factor(scale);
+            let size = egui::vec2(340.0, 430.0) / scale;
+            app.ping_ui.fixture_draft("keep this manual draft");
+            // Start managed without performing any OS action.
+            app.tunnel_ui.fixture_uncertain_session();
+            let _ = draw(&ctx, &mut app, size, vec![]);
+            let settle = |app: &mut App, stage: &str| {
+                let mut frame = draw(&ctx, app, size, vec![]);
+                for _ in 0..8 {
+                    if visible_text_pos(&frame, "Disconnect", size).is_some()
+                        && app.tunnel_ui.fixture_recovery_idle()
+                    {
+                        break;
+                    }
+                    frame = draw(&ctx, app, size, vec![]);
+                }
+                assert!(
+                    visible_text_pos(&frame, "Disconnect", size).is_some(),
+                    "{stage} scale={scale} disconnect pos={:?} focus={:?}",
+                    text_pos(&frame, "Disconnect"),
+                    ctx.memory(|m| m.focused())
+                );
+                assert!(app.tunnel_ui.fixture_recovery_idle());
+                assert!(app.tunnel_ui.fixture_recovery_focus(&ctx));
+                assert_eq!(
+                    app.ping_ui.fixture_draft_values(),
+                    ("keep this manual draft", "71 72 73")
+                );
+                frame
+            };
+            let _ = settle(&mut app, "initial");
+            scroll_to_control(&ctx, &mut app, size, "Connection diagnostics");
+            let frame = draw(&ctx, &mut app, size, vec![]);
+            let _ = click(&ctx, &mut app, size, &frame, "Connection diagnostics");
+            let scroll_away = |app: &mut App| {
+                let pos = egui::pos2(size.x / 2.0, size.y / 2.0 + 20.0);
+                for _ in 0..12 {
+                    let _ = draw(
+                        &ctx,
+                        app,
+                        size,
+                        vec![
+                            egui::Event::PointerMoved(pos),
+                            egui::Event::MouseWheel {
+                                unit: egui::MouseWheelUnit::Point,
+                                delta: egui::vec2(0.0, -130.0),
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ],
+                    );
+                }
+                let mut frame = draw(&ctx, app, size, vec![]);
+                for _ in 0..12 {
+                    frame = draw(&ctx, app, size, vec![]);
+                }
+                assert!(
+                    visible_text_pos(&frame, "Disconnect", size).is_none(),
+                    "one-shot jump must not trap ordinary scrolling at {scale}"
+                );
+                assert!(app.tunnel_ui.fixture_recovery_idle());
+                frame
+            };
+            let frame = scroll_away(&mut app);
+            let frame = click(&ctx, &mut app, size, &frame, "Compare");
+            let _ = click(&ctx, &mut app, size, &frame, "Connection controls");
+            let _ = settle(&mut app, "pointer");
+            let frame = scroll_away(&mut app);
+            let _ = click(&ctx, &mut app, size, &frame, "Contact us");
+            let _ = draw(
+                &ctx,
+                &mut app,
+                size,
+                vec![egui::Event::Key {
+                    key: egui::Key::Num1,
+                    physical_key: Some(egui::Key::Num1),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::CTRL,
+                }],
+            );
+            let _ = settle(&mut app, "keyboard");
+            let _ = scroll_away(&mut app);
+            let frame = close_frame(&ctx, &mut app, size, true);
+            assert!(viewport_has(&frame, ViewportCommand::CancelClose));
+            let _ = settle(&mut app, "quit");
+        }
+    }
+
     fn visible_text_pos(
         frame: &egui::FullOutput,
         wanted: &str,
@@ -2367,7 +2479,17 @@ mod workspace_tests {
             let f = root_keyboard(&ctx, &mut app, size, egui::Key::Num1, egui::Modifiers::CTRL);
             assert_eq!(app.tab, Tab::Connect);
             assert_eq!(app.workspace, ConnectWorkspace::Connection);
-            assert!(text_pos(&f, "RECOVERY REQUIRED").is_some());
+            let mut f = f;
+            for _ in 0..8 {
+                if app.tunnel_ui.fixture_recovery_idle()
+                    && visible_text_pos(&f, "Disconnect", size).is_some()
+                {
+                    break;
+                }
+                f = draw(&ctx, &mut app, size, vec![]);
+            }
+            assert!(visible_text_pos(&f, "Disconnect", size).is_some());
+            assert!(app.tunnel_ui.fixture_recovery_idle());
             assert!(app.tunnel_ui.blocks_quit());
             assert_eq!(
                 app.ping_ui.fixture_draft_values(),

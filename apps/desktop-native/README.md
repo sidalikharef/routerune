@@ -58,7 +58,7 @@ and Escape to dismiss the menu. Switching workspaces
 preserves in-memory drafts, local profile authorization and journal state.
 A managed or uncertain personal profile always has a visible **Connection
 controls** return action from other views; blocked Quit returns to recovery
-without automatically stopping or changing a route.
+without automatically stopping or changing a route. Entering a managed session or explicitly returning to Connection brings the actual Disconnect control into view once, with keyboard focus when enabled; normal scrolling is still available afterwards. Returning does not disconnect the profile.
 
 The always-visible **Aa** display menu offers 100%, 115% and 130% whole-interface
 size presets for this session, plus a reset. Use Ctrl + / − to step through
