@@ -62,6 +62,31 @@ fn metric(ui: &mut egui::Ui, title: &str, value: Stats) {
 }
 
 impl PingUi {
+    pub(crate) fn has_unsaved_work(&self) -> bool {
+        let current = !self.journal.current_saved()
+            && (self.disconnected
+                || [&self.region, &self.before, &self.tunnel, &self.after]
+                    .iter()
+                    .any(|value| !value.trim().is_empty()));
+        current
+            || self.guided.has_unsaved_readings()
+            || self.csv_import.has_pending_paste()
+            || self.journal.has_pending_paste()
+    }
+    pub(crate) fn discard_session_work(&mut self) {
+        self.region.clear();
+        self.before.clear();
+        self.tunnel.clear();
+        self.after.clear();
+        self.comparable = false;
+        self.disconnected = false;
+        self.capture_applied = false;
+        self.journal.reset_current();
+        self.journal.discard_pending_paste();
+        self.guided.reset_draft();
+        self.csv_import.discard_paste();
+    }
+
     #[cfg(all(test, not(feature = "tray")))]
     pub(crate) fn fixture_draft(&mut self, label: &str) {
         self.region = label.to_owned();
@@ -361,5 +386,26 @@ mod tests {
         assert!(frame.contains("Save locally"));
         assert!(frame.contains("Connection problem"));
         assert!(!frame.contains("Lower direct median"));
+    }
+    #[test]
+    fn dirty_work_only_tracks_actual_manual_entries_and_saved_summary() {
+        let mut ui = PingUi::default();
+        assert!(!ui.has_unsaved_work());
+        ui.region = " ".into();
+        assert!(!ui.has_unsaved_work());
+        ui.before = "71 72".into();
+        assert!(ui.has_unsaved_work());
+        // The actual save transition is separately exercised by JournalUi;
+        // a proven saved summary alone does not block quitting.
+        ui.journal.fixture_mark_saved();
+        assert!(!ui.has_unsaved_work());
+        ui.journal.changed();
+        assert!(ui.has_unsaved_work());
+        ui.discard_session_work();
+        assert!(!ui.has_unsaved_work());
+        ui.disconnected = true;
+        assert!(ui.has_unsaved_work());
+        ui.discard_session_work();
+        assert!(!ui.has_unsaved_work());
     }
 }

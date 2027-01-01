@@ -73,6 +73,7 @@ struct App {
     tunnel_ui: tunnel_ui::TunnelUi,
     ping_ui: ping_ui::PingUi,
     support_ui: support_snapshot_ui::SupportUi,
+    confirm_discard_on_quit: bool,
     config: String,
     helper: PathBuf,
     release_origin: Option<String>,
@@ -157,6 +158,7 @@ impl App {
             tunnel_ui: tunnel_ui::TunnelUi::default(),
             ping_ui: ping_ui::PingUi::default(),
             support_ui: support_snapshot_ui::SupportUi::default(),
+            confirm_discard_on_quit: false,
             config: String::new(),
             helper: std::env::var_os("ROUTERUNE_HELPER")
                 .map(PathBuf::from)
@@ -440,12 +442,67 @@ impl App {
     }
 }
 impl App {
-    fn handle_blocked_close(&mut self, ctx: &egui::Context, close_requested: bool) {
-        if close_requested && self.tunnel_ui.blocks_quit() {
-            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+    // One decision point for titlebar, footer and tray. Live/uncertain
+    // profile recovery takes precedence over all temporary benchmark work.
+    fn close_needs_action(&mut self, ctx: &egui::Context) -> bool {
+        if self.tunnel_ui.blocks_quit() {
+            self.confirm_discard_on_quit = false;
             ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd(ViewportCommand::Focus);
             self.return_to_connection();
             self.tunnel_ui.quit_notice();
+            true
+        } else if self.ping_ui.has_unsaved_work() {
+            self.confirm_discard_on_quit = true;
+            ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd(ViewportCommand::Focus);
+            true
+        } else {
+            self.confirm_discard_on_quit = false;
+            false
+        }
+    }
+    fn handle_blocked_close(&mut self, ctx: &egui::Context, close_requested: bool) {
+        if close_requested && self.close_needs_action(ctx) {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+        }
+    }
+    fn request_quit(&mut self, ctx: &egui::Context) {
+        if !self.close_needs_action(ctx) {
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
+    }
+    fn render_quit_confirmation(&mut self, ctx: &egui::Context) {
+        if !self.confirm_discard_on_quit {
+            return;
+        }
+        // A pending profile operation can complete while the modal is open.
+        // Never let the dialog obscure recovery or grant a reusable close bypass.
+        if self.tunnel_ui.blocks_quit() {
+            self.close_needs_action(ctx);
+            ctx.request_repaint();
+            return;
+        }
+        let response = egui::Modal::new(egui::Id::new("discard-temporary-work-on-quit"))
+            .show(ctx, |ui| {
+                ui.set_width((ctx.screen_rect().width() - 40.0).clamp(120.0, 280.0));
+                ui.label(RichText::new("Unsaved comparison work").strong().size(17.0).color(WARN));
+                ui.label("Temporary readings or pasted drafts will be lost when you quit. Saved journal comparisons are not deleted.");
+                ui.label(RichText::new("Keep working to review or save your summary. Raw readings are memory-only.").small().color(MUTED));
+                let keep = ui.button("Keep working").clicked();
+                let discard = ui.button("Discard drafts and quit").clicked();
+                (keep, discard)
+            });
+        if response.inner.0 || response.should_close() {
+            self.confirm_discard_on_quit = false;
+        } else if response.inner.1 {
+            if self.tunnel_ui.blocks_quit() {
+                self.close_needs_action(ctx);
+            } else {
+                self.ping_ui.discard_session_work();
+                self.confirm_discard_on_quit = false;
+                self.request_quit(ctx);
+            }
         }
     }
     fn display_shortcuts(ctx: &egui::Context) {
@@ -516,7 +573,7 @@ impl App {
                         ctx.send_viewport_cmd(ViewportCommand::Visible(false));
                     }
                     if ui.button("Quit").clicked() {
-                        ctx.send_viewport_cmd(ViewportCommand::Close);
+                        self.request_quit(ctx);
                     }
                     ui.label(RichText::new(if ui.available_width() < 145.0 { "FREE · PREVIEW" } else { "FREE · DEVELOPMENT PREVIEW" }).small().color(MUTED));
                 });
@@ -601,10 +658,9 @@ impl App {
                         Tab::Contact => self.contact(ui),
                     });
             });
+        self.render_quit_confirmation(ctx);
     }
-}
-impl eframe::App for App {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn drain_events(&mut self, ctx: &egui::Context) {
         while let Ok(event) = self.rx.try_recv() {
             match event {
                 Event::Plan(res) => {
@@ -632,7 +688,7 @@ impl eframe::App for App {
                     ctx.send_viewport_cmd(ViewportCommand::Visible(true));
                     ctx.send_viewport_cmd(ViewportCommand::Focus);
                 }
-                Event::Quit => ctx.send_viewport_cmd(ViewportCommand::Close),
+                Event::Quit => self.request_quit(ctx),
                 Event::TrayReady(ok) => {
                     self.tray_ready = ok;
                     if !ok {
@@ -641,6 +697,11 @@ impl eframe::App for App {
                 }
             }
         }
+    }
+}
+impl eframe::App for App {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.drain_events(ctx);
         self.tunnel_ui.tick(ctx);
         self.handle_blocked_close(ctx, ctx.input(|i| i.viewport().close_requested()));
         self.render_main(ctx);
@@ -1163,5 +1224,135 @@ mod workspace_tests {
             );
             assert_eq!(app.config, "private-owner.conf");
         }
+    }
+    fn viewport_has(frame: &egui::FullOutput, wanted: ViewportCommand) -> bool {
+        frame
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .is_some_and(|v| v.commands.contains(&wanted))
+    }
+    fn close_frame(
+        ctx: &egui::Context,
+        app: &mut App,
+        size: egui::Vec2,
+        window_close: bool,
+    ) -> egui::FullOutput {
+        let mut input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            ..Default::default()
+        };
+        if window_close {
+            input
+                .viewports
+                .get_mut(&egui::ViewportId::ROOT)
+                .unwrap()
+                .events
+                .push(egui::ViewportEvent::Close);
+        }
+        ctx.run(input, |ctx| {
+            app.drain_events(ctx);
+            app.handle_blocked_close(ctx, ctx.input(|i| i.viewport().close_requested()));
+            app.render_main(ctx);
+        })
+    }
+    #[test]
+    fn actual_window_close_footer_quit_and_tray_event_preserve_until_explicit_discard() {
+        for (physical, scale) in [
+            (egui::vec2(340.0, 430.0), 1.0),
+            (egui::vec2(390.0, 560.0), 1.0),
+            (egui::vec2(340.0, 430.0), 1.30),
+        ] {
+            let ctx = egui::Context::default();
+            let mut app = App::new(&ctx);
+            ctx.set_zoom_factor(scale);
+            let size = physical / scale;
+            app.ping_ui.fixture_draft("unsaved actual readings");
+            let _ = draw(&ctx, &mut app, size, vec![]);
+            let frame = close_frame(&ctx, &mut app, size, true);
+            assert!(viewport_has(&frame, ViewportCommand::CancelClose));
+            assert!(!viewport_has(&frame, ViewportCommand::Close));
+            assert!(app.confirm_discard_on_quit);
+            let f = draw(&ctx, &mut app, size, vec![]);
+            assert!(visible_text_pos(&f, "Keep working", size).is_some());
+            let f = click(&ctx, &mut app, size, &f, "Keep working");
+            assert!(!app.confirm_discard_on_quit);
+            assert_eq!(
+                app.ping_ui.fixture_draft_values(),
+                ("unsaved actual readings", "71 72 73")
+            );
+            let f = click(&ctx, &mut app, size, &f, "Quit");
+            assert!(app.confirm_discard_on_quit);
+            assert!(visible_text_pos(&f, "Discard drafts and quit", size).is_some());
+            let _ = draw(
+                &ctx,
+                &mut app,
+                size,
+                vec![egui::Event::Key {
+                    key: egui::Key::Escape,
+                    physical_key: Some(egui::Key::Escape),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+            assert!(!app.confirm_discard_on_quit && app.ping_ui.has_unsaved_work());
+            // The tray menu sends this exact event. Drain the real queue
+            // without starting OS discovery in the fixture.
+            app.tx.send(Event::Quit).unwrap();
+            let f = close_frame(&ctx, &mut app, size, false);
+            assert!(app.confirm_discard_on_quit);
+            assert!(!viewport_has(&f, ViewportCommand::Close));
+            let f = draw(&ctx, &mut app, size, vec![]);
+            let pos = visible_text_pos(&f, "Discard drafts and quit", size).unwrap();
+            let pointer = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let _ = draw(
+                &ctx,
+                &mut app,
+                size,
+                vec![egui::Event::PointerMoved(pos), pointer(true)],
+            );
+            let released = draw(&ctx, &mut app, size, vec![pointer(false)]);
+            assert!(viewport_has(&released, ViewportCommand::Close));
+            assert!(!app.confirm_discard_on_quit && !app.ping_ui.has_unsaved_work());
+            let f = close_frame(&ctx, &mut app, size, true);
+            assert!(!viewport_has(&f, ViewportCommand::CancelClose));
+        }
+    }
+    #[test]
+    fn live_or_uncertain_recovery_preempts_pending_draft_modal_and_clean_quit_is_direct() {
+        let ctx = egui::Context::default();
+        let physical = egui::vec2(340.0, 430.0);
+        let mut app = App::new(&ctx);
+        let _ = draw(&ctx, &mut app, physical, vec![]);
+        app.tx.send(Event::Quit).unwrap();
+        let f = close_frame(&ctx, &mut app, physical, false);
+        assert!(viewport_has(&f, ViewportCommand::Close));
+        assert!(!app.confirm_discard_on_quit);
+        app.ping_ui.fixture_draft("keep during recovery");
+        app.tx.send(Event::Quit).unwrap();
+        let _ = close_frame(&ctx, &mut app, physical, false);
+        assert!(app.confirm_discard_on_quit);
+        app.tunnel_ui.fixture_uncertain_session();
+        app.tab = Tab::Contact;
+        let f = close_frame(&ctx, &mut app, physical, true);
+        assert!(viewport_has(&f, ViewportCommand::CancelClose));
+        assert!(!viewport_has(&f, ViewportCommand::Close));
+        assert!(!app.confirm_discard_on_quit);
+        assert_eq!(app.tab, Tab::Connect);
+        assert_eq!(app.workspace, ConnectWorkspace::Connection);
+        assert!(app.tunnel_ui.blocks_quit());
+        assert!(app.ping_ui.has_unsaved_work());
+        assert!(text_pos(&f, "Discard drafts and quit").is_none());
+        ctx.set_zoom_factor(1.30);
+        let logical = physical / 1.30;
+        let f = close_frame(&ctx, &mut app, logical, true);
+        assert!(viewport_has(&f, ViewportCommand::CancelClose));
+        assert!(!app.confirm_discard_on_quit);
+        scroll_to_control(&ctx, &mut app, logical, "Disconnect");
     }
 }
