@@ -332,6 +332,23 @@ impl TunnelUi {
         }
     }
 
+    fn readiness_at(&self, now: Instant) -> Readiness {
+        Readiness {
+            managed: self.owned.is_some(),
+            selected: self.chosen.as_ref().is_some_and(|id| {
+                self.discovery
+                    .as_ref()
+                    .is_some_and(|d| d.profiles.iter().any(|p| &p.uuid == id))
+            }),
+            consent: self.consent,
+            connect_enabled: self.can_connect_at(now),
+            operation: self.operation,
+            evidence: Evidence::from_observed(&self.state, self.proof.as_ref(), now),
+        }
+    }
+    pub(crate) fn support_context_at(&self, now: Instant) -> (&Diagnostics, Readiness) {
+        (&self.diagnostics, self.readiness_at(now))
+    }
     pub fn render(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         if !cfg!(any(target_os = "linux", target_os = "windows")) {
             ui.label("Live connection is unavailable on this platform.");
@@ -413,18 +430,7 @@ impl TunnelUi {
             ui.label(RichText::new("No hosted relays yet").small().color(MUTED));
         });
         let now = Instant::now();
-        let readiness = Readiness {
-            managed: self.owned.is_some(),
-            selected: self.chosen.as_ref().is_some_and(|id| {
-                self.discovery
-                    .as_ref()
-                    .is_some_and(|d| d.profiles.iter().any(|p| &p.uuid == id))
-            }),
-            consent: self.consent,
-            connect_enabled: self.can_connect(),
-            operation: self.operation,
-            evidence: Evidence::from_observed(&self.state, self.proof.as_ref(), now),
-        };
+        let readiness = self.readiness_at(now);
         crate::connection_diagnostics_ui::panel(
             ui,
             &mut self.diagnostics,
