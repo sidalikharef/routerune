@@ -13,11 +13,11 @@ on your physical device, desktop environment or authorized profile.
   SHA; confirm both Linux and Windows build jobs passed and that the other
   required checks on that main revision are green.
 - Download `routerune-linux-preview` or `routerune-windows-preview` from that
-  run. Extract into a new empty directory; never mix files from two builds.
+  run. Keep the downloaded ZIP intact until it passes the check below; never mix files from two builds.
   Download the matching separate dependency inventory artifact if reviewing
   declared license metadata. Neither artifact is a signed release.
 - From a trusted project source checkout at the **same full checkout SHA**,
-  run the offline verifier before executing anything in the extracted folder.
+  run the offline verifier directly on the downloaded ZIP **before extracting it**, then again on the extracted folder before executing anything.
   Replace the placeholder paths and SHA below with your own values. Verify the
   trusted source using `git rev-parse HEAD`; do not take the expected SHA
   from the downloaded bundle itself.
@@ -27,7 +27,7 @@ Linux terminal, from the trusted checkout root:
 ```sh
 git rev-parse HEAD
 python3 apps/desktop-native/packaging/verify_preview.py \
-  --bundle "$HOME/Downloads/routerune-linux-preview" \
+  --archive "$HOME/Downloads/routerune-linux-preview.zip" \
   --revision FULL_40_CHARACTER_CI_CHECKOUT_SHA --platform linux
 ```
 
@@ -35,10 +35,15 @@ Windows PowerShell, from the trusted checkout root:
 
 ```powershell
 git rev-parse HEAD
-python apps/desktop-native/packaging/verify_preview.py --bundle "$HOME\Downloads\routerune-windows-preview" --revision FULL_40_CHARACTER_CI_CHECKOUT_SHA --platform windows
+python apps/desktop-native/packaging/verify_preview.py --archive "$HOME\Downloads\routerune-windows-preview.zip" --revision FULL_40_CHARACTER_CI_CHECKOUT_SHA --platform windows
 ```
 
-Stop if the check fails. The verifier reads the exact inventory, metadata,
+Stop if the check fails or the archive uses an unsupported layout. Only
+after successful ZIP verification, extract the unchanged archive into a new
+empty local folder; do not run the contents yet. Re-run the same command
+with `--bundle` and the extracted folder path instead of `--archive`. This
+checks the actual local files after extraction as well.
+The verifier reads the exact flat inventory, metadata,
 binary header and SHA-256 checksums without executing the download. It is
 an integrity snapshot, not proof of binary provenance, signature, embedded
 revision or safety; an attacker can replace an unsigned artifact and its

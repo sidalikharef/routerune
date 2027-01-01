@@ -70,6 +70,11 @@ jobs:
             --revision "$(git rev-parse HEAD)" \
             --output "dist/${{ matrix.artifact }}"
           python packaging/verify_preview.py --bundle "dist/${{ matrix.artifact }}" --revision "$(git rev-parse HEAD)" --platform "${{ matrix.platform }}"
+          # Exercise pre-extraction verification on a flat ZIP of the actual
+          # staged binary and inventory; do not upload this extra validation ZIP.
+          python -m zipfile -c "dist/preview-validation.zip" "dist/${{ matrix.artifact }}/"*
+          python packaging/verify_preview.py --archive "dist/preview-validation.zip" --revision "$(git rev-parse HEAD)" --platform "${{ matrix.platform }}"
+          rm "dist/preview-validation.zip"
           python packaging/verify_build_info.py --bundle "dist/${{ matrix.artifact }}" --revision "$(git rev-parse HEAD)" --platform "${{ matrix.platform }}"
           cd "dist/${{ matrix.artifact }}"
           sha256sum -c SHA256SUMS
