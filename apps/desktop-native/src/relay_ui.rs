@@ -917,7 +917,7 @@ impl RelayUi {
                     }
                 }
                 if let (Some(a), Some(b)) = (decision.direct_score_us, decision.selected_score_us) {
-                    ui.label(RichText::new(format!("Policy score: direct {:.1} → selected {:.1} ms-equivalent (not ping)", a as f64 / 1000.0, b as f64 / 1000.0)).small().color(MUTED));
+                    ui.label(RichText::new(format!("Policy score: direct {:.1}, selected {:.1} ms-equivalent (not ping)", a as f64 / 1000.0, b as f64 / 1000.0)).small().color(MUTED));
                 }
                 ui.label(RichText::new("Evidence expires after 5 minutes. At least 5 ms-equivalent improvement required; preference only breaks equal relay scores.").small().color(MUTED));
                 ui.collapsing("Evidence breakdown", |ui| {

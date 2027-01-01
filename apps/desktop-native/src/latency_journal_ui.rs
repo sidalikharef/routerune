@@ -479,7 +479,7 @@ impl JournalUi {
                             ui.label(RichText::new(date).strong().color(PAPER));
                             ui.label(RichText::new(format!("{} · {}", session.game.label(), session.region.label())).small().color(MUTED));
                             ui.label(RichText::new(verdict.0).strong().color(verdict.1));
-                            ui.label(RichText::new(format!("{:.1} → {:.1} → {:.1} ms median · {} readings/round", c.direct_before.median_ms, c.tunnel.median_ms, c.direct_after.median_ms, c.direct_before.count)).small().color(MUTED));
+                            ui.label(RichText::new(format!("Median ms: before {:.1}, tunnel {:.1}, after {:.1} · {} readings/round", c.direct_before.median_ms, c.tunnel.median_ms, c.direct_after.median_ms, c.direct_before.count)).small().color(MUTED));
                             egui::CollapsingHeader::new("Three-round chart")
                                 .default_open(rank == 0)
                                 .show(ui, |ui| session_chart(ui, c));

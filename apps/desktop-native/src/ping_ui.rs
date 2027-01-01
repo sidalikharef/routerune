@@ -126,6 +126,13 @@ impl PingUi {
             self.quality.mark(1, RoundIssue::Interrupted);
         }
     }
+    #[cfg(all(test, not(feature = "tray"), target_os = "linux"))]
+    pub(crate) fn fixture_gallery_comparison(&mut self) {
+        self.fixture_navigation_draft(true);
+        self.region = "Synthetic demo only - no live measurements".into();
+        self.tunnel = ["110"; 10].join(" ");
+    }
+
     #[cfg(all(test, not(feature = "tray")))]
     pub(crate) fn fixture_navigation_state(&self) -> (bool, bool, bool, bool) {
         (
@@ -191,7 +198,7 @@ impl PingUi {
         if target == Some(CompareJump::Top) {
             jump_to(&top);
         }
-        ui.label(RichText::new("Direct → tunnel → direct. Manual entry only; no game traffic is generated or inspected.").small().color(MUTED));
+        ui.label(RichText::new("Direct, then tunnel, then direct. Manual entry only; no game traffic is generated or inspected.").small().color(MUTED));
         ui.collapsing("How to measure safely", |ui| {
             ui.hyperlink_to("Riot connectivity guidance (VPNs may cause issues)", "https://support.riotgames.com/en-us/league-of-legends/connectivity/basic-connections-troubleshooting-guide");
             ui.label("For LoL, use a supported Windows/macOS client. Ctrl+F shows ping. Riot recommends avoiding VPNs. If you independently choose an authorized comparison, use non-ranked custom sessions and never switch routes during a match.");
@@ -396,7 +403,7 @@ impl PingUi {
                             ) {
                                 ui.label(
                                     RichText::new(format!(
-                                        "Lower direct median − tunnel median: {:+.1} ms",
+                                        "Lower direct median - tunnel median: {:+.1} ms",
                                         c.conservative_gain_ms
                                     ))
                                     .small()
