@@ -674,6 +674,49 @@ impl App {
             }
         }
     }
+    fn root_tab_shortcut(&mut self, ctx: &egui::Context) -> Option<Tab> {
+        if self.confirm_discard_on_quit {
+            return None;
+        }
+        // Require exact Ctrl + digit. egui's consume_key deliberately accepts
+        // extra modifiers; AltGr/Ctrl+Shift must not navigate during entry.
+        let chosen = ctx.input_mut(|input| {
+            let index = input.events.iter().position(|event| {
+                matches!(event, egui::Event::Key {
+                    key: egui::Key::Num1 | egui::Key::Num2 | egui::Key::Num3,
+                    pressed: true, repeat: false, modifiers, ..
+                } if modifiers.ctrl && !modifiers.alt && !modifiers.shift && !modifiers.mac_cmd)
+            })?;
+            match input.events.remove(index) {
+                egui::Event::Key {
+                    key: egui::Key::Num1,
+                    ..
+                } => Some(Tab::Connect),
+                egui::Event::Key {
+                    key: egui::Key::Num2,
+                    ..
+                } => Some(Tab::Updates),
+                egui::Event::Key {
+                    key: egui::Key::Num3,
+                    ..
+                } => Some(Tab::Contact),
+                _ => None,
+            }
+        });
+        if let Some(tab) = chosen {
+            if tab == Tab::Connect {
+                self.return_to_connection();
+            } else {
+                self.tab = tab;
+            }
+            ctx.memory_mut(|memory| {
+                if let Some(focused) = memory.focused() {
+                    memory.surrender_focus(focused);
+                }
+            });
+        }
+        chosen
+    }
     fn display_shortcuts(ctx: &egui::Context) {
         let current = ctx.zoom_factor();
         let next = ctx.input_mut(|input| {
@@ -694,34 +737,74 @@ impl App {
         }
     }
 
-    fn display_menu(&mut self, ui: &mut egui::Ui) {
+    fn display_menu(&mut self, ui: &mut egui::Ui, root_shortcut: bool) {
         let current = ui.ctx().zoom_factor();
         ui.menu_button(format!("Aa {:.0}%", current * 100.0), |ui| {
-            ui.label(RichText::new("Display size · this session").strong());
-            for (scale, label) in [
-                (1.0, "100% · Standard"),
-                (1.15, "115% · Larger"),
-                (1.30, "130% · Largest"),
-            ] {
-                if ui
-                    .selectable_label((current - scale).abs() < 0.01, label)
-                    .clicked()
-                {
-                    ui.ctx().set_zoom_factor(scale);
-                    ui.close_menu();
-                }
-            }
-            ui.separator();
-            if ui.button("Reset display size · Ctrl+0").clicked() {
-                ui.ctx().set_zoom_factor(1.0);
+            let screen = ui.ctx().screen_rect();
+            ui.set_min_width((screen.width() - 30.0).clamp(120.0, 230.0));
+            let help_id = egui::Id::new("display-keyboard-help-page");
+            let help = ui
+                .ctx()
+                .data_mut(|data| data.get_temp::<bool>(help_id).unwrap_or(false));
+            let mut next_help = help;
+            egui::ScrollArea::vertical()
+                .id_salt(("display-menu-scroll", help))
+                .max_height((screen.height() - 110.0).clamp(100.0, 310.0))
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    if help {
+                        ui.label(RichText::new("Keyboard shortcuts").strong());
+                        if ui.button("Back to display size").clicked() {
+                            next_help = false;
+                        }
+                        for label in [
+                            "Ctrl+1 · Connect controls",
+                            "Ctrl+2 · Subscribe",
+                            "Ctrl+3 · Contact us",
+                            "Alt+1/2/3 · Connection / Compare / Relay plan",
+                            "Alt+4/5/6/7 · Compare entry / review / history / top",
+                            "Ctrl + / − / 0 · Size / reset",
+                            "Tab / Shift+Tab · Move focus",
+                            "Escape · Close menu",
+                        ] {
+                            ui.label(RichText::new(label).small());
+                        }
+                    } else {
+                        ui.label(RichText::new("Display size · this session").strong());
+                        for (scale, label) in [
+                            (1.0, "100% · Standard"),
+                            (1.15, "115% · Larger"),
+                            (1.30, "130% · Largest"),
+                        ] {
+                            if ui
+                                .selectable_label((current - scale).abs() < 0.01, label)
+                                .clicked()
+                            {
+                                ui.ctx().set_zoom_factor(scale);
+                                ui.close_menu();
+                            }
+                        }
+                        ui.separator();
+                        if ui.button("Reset display size · Ctrl+0").clicked() {
+                            ui.ctx().set_zoom_factor(1.0);
+                            ui.close_menu();
+                        }
+                        self.display_preference.render(ui);
+                        if ui.button("Keyboard help").clicked() {
+                            next_help = true;
+                        }
+                    }
+                    if ui.button("Close menu").clicked() {
+                        next_help = false;
+                        ui.close_menu();
+                    }
+                });
+            if root_shortcut {
+                next_help = false;
                 ui.close_menu();
             }
-            self.display_preference.render(ui);
-            ui.label(
-                RichText::new("Ctrl + / − adjusts size. Alt+1/2/3 switches Connect workspaces. In Compare, Alt+4/5/6/7 jumps to entry, review, history or top.")
-                    .small()
-                    .color(MUTED),
-            );
+            ui.ctx()
+                .data_mut(|data| data.insert_temp(help_id, next_help));
         })
         .response
         .on_hover_text("Display size and keyboard shortcuts");
@@ -752,6 +835,7 @@ impl App {
     // Shared real render path; tests render without running OS discovery.
     fn render_main(&mut self, ctx: &egui::Context) {
         Self::display_shortcuts(ctx);
+        let root_shortcut = self.root_tab_shortcut(ctx);
         self.render_footer(ctx);
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(NAVY).inner_margin(14))
@@ -772,7 +856,7 @@ impl App {
                                 .strong(),
                         );
                     });
-                    self.display_menu(ui);
+                    self.display_menu(ui, root_shortcut.is_some());
                 });
                 ui.scope(|ui| {
                     if !header_wide {
@@ -783,14 +867,25 @@ impl App {
                         ui.add_space(4.0);
                     }
                     ui.horizontal_wrapped(|ui| {
-                        if ui
+                        let connect = ui
                             .selectable_value(&mut self.tab, Tab::Connect, "Connect")
-                            .clicked()
-                        {
+                            .on_hover_text("Connection controls · Ctrl+1");
+                        if connect.clicked() {
                             self.workspace = ConnectWorkspace::Connection;
                         }
-                        ui.selectable_value(&mut self.tab, Tab::Updates, "Subscribe");
-                        ui.selectable_value(&mut self.tab, Tab::Contact, "Contact us");
+                        let updates = ui
+                            .selectable_value(&mut self.tab, Tab::Updates, "Subscribe")
+                            .on_hover_text("Optional release updates · Ctrl+2");
+                        let contact = ui
+                            .selectable_value(&mut self.tab, Tab::Contact, "Contact us")
+                            .on_hover_text("Contact and build details · Ctrl+3");
+                        if let Some(tab) = root_shortcut {
+                            match tab {
+                                Tab::Connect => connect.request_focus(),
+                                Tab::Updates => updates.request_focus(),
+                                Tab::Contact => contact.request_focus(),
+                            }
+                        }
                     });
                     if self.tab == Tab::Connect {
                         self.workspace_navigation(ui);
@@ -1856,6 +1951,170 @@ mod workspace_tests {
             assert!(app.tunnel_ui.blocks_quit());
         }
     }
+    fn menu_scroll_to_control(
+        ctx: &egui::Context,
+        app: &mut App,
+        size: egui::Vec2,
+        label: &str,
+    ) -> egui::FullOutput {
+        let mut frame = draw(ctx, app, size, vec![]);
+        for _ in 0..8 {
+            if visible_text_pos(&frame, label, size).is_some() {
+                return frame;
+            }
+            let pos = visible_text_pos(&frame, "Remember size on device", size)
+                .or_else(|| visible_text_pos(&frame, "Display size · this session", size))
+                .or_else(|| visible_text_pos(&frame, "Keyboard shortcuts", size))
+                .unwrap_or(egui::pos2(size.x * 0.5, size.y * 0.55));
+            let _ = draw(
+                ctx,
+                app,
+                size,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, -65.0),
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+            for _ in 0..12 {
+                frame = draw(ctx, app, size, vec![]);
+            }
+        }
+        assert!(
+            visible_text_pos(&frame, label, size).is_some(),
+            "menu item {label} unreachable at {size:?}"
+        );
+        frame
+    }
+
+    fn root_keyboard(
+        ctx: &egui::Context,
+        app: &mut App,
+        size: egui::Vec2,
+        key: egui::Key,
+        modifiers: egui::Modifiers,
+    ) -> egui::FullOutput {
+        for pressed in [true, false] {
+            let _ = draw(
+                ctx,
+                app,
+                size,
+                vec![egui::Event::Key {
+                    key,
+                    physical_key: Some(key),
+                    pressed,
+                    repeat: false,
+                    modifiers,
+                }],
+            );
+        }
+        draw(ctx, app, size, vec![])
+    }
+
+    #[test]
+    fn root_shortcuts_help_and_recovery_at_actual_compact_scale() {
+        for physical in [egui::vec2(340.0, 430.0), egui::vec2(390.0, 560.0)] {
+            let ctx = egui::Context::default();
+            let mut app = App::new(&ctx);
+            app.tunnel_ui.fixture_uncertain_session();
+            app.ping_ui.fixture_draft("retained keyboard draft");
+            app.workspace = ConnectWorkspace::Compare;
+            let _ = draw(&ctx, &mut app, physical, vec![]);
+            let f = draw(&ctx, &mut app, physical, vec![]);
+            let f = click(&ctx, &mut app, physical, &f, "Aa 100%");
+            let _ = click(&ctx, &mut app, physical, &f, "130% · Largest");
+            let size = physical / 1.3;
+            let _ = draw(&ctx, &mut app, size, vec![]);
+            let f = draw(&ctx, &mut app, size, vec![]);
+            let _ = click(&ctx, &mut app, size, &f, "Aa 130%");
+            let f = menu_scroll_to_control(&ctx, &mut app, size, "Keyboard help");
+            let f = click(&ctx, &mut app, size, &f, "Keyboard help");
+            assert!(visible_text_pos(&f, "Ctrl+1 · Connect controls", size).is_some());
+            assert!(visible_text_pos(&f, "Ctrl+3 · Contact us", size).is_some());
+            let f = root_keyboard(&ctx, &mut app, size, egui::Key::Num3, egui::Modifiers::CTRL);
+            assert_eq!(app.tab, Tab::Contact);
+            assert!(
+                visible_text_pos(&f, "Keyboard shortcuts", size).is_none(),
+                "menu closes on root shortcut"
+            );
+            assert!(visible_text_pos(&f, "Connection controls", size).is_some());
+            assert!(
+                ctx.memory(|memory| memory.focused().is_some()),
+                "root tab gets focus"
+            );
+            let f = root_keyboard(&ctx, &mut app, size, egui::Key::Num1, egui::Modifiers::CTRL);
+            assert_eq!(app.tab, Tab::Connect);
+            assert_eq!(app.workspace, ConnectWorkspace::Connection);
+            assert!(text_pos(&f, "RECOVERY REQUIRED").is_some());
+            assert!(app.tunnel_ui.blocks_quit());
+            assert_eq!(
+                app.ping_ui.fixture_draft_values(),
+                ("retained keyboard draft", "71 72 73")
+            );
+            assert!(!viewport_has(&f, ViewportCommand::Close));
+        }
+    }
+
+    #[test]
+    fn root_shortcuts_preserve_actual_text_entry_and_ignore_extra_modifiers_or_quit_modal() {
+        let ctx = egui::Context::default();
+        let size = egui::vec2(390.0, 560.0);
+        let mut app = App::new(&ctx);
+        app.ping_ui.fixture_draft("pending draft");
+        app.tunnel_ui.fixture_ready_session();
+        let _ = draw(&ctx, &mut app, size, vec![]);
+        let f = root_keyboard(&ctx, &mut app, size, egui::Key::Num2, egui::Modifiers::CTRL);
+        assert_eq!(app.tab, Tab::Updates);
+        let _ = click(&ctx, &mut app, size, &f, "you@example.org");
+        let f = draw(
+            &ctx,
+            &mut app,
+            size,
+            vec![egui::Event::Text("local-test123@example.invalid".into())],
+        );
+        assert_eq!(app.email, "local-test123@example.invalid");
+        let _ = click(
+            &ctx,
+            &mut app,
+            size,
+            &f,
+            "I consent to optional release emails.",
+        );
+        assert!(app.consent);
+        for modifiers in [
+            egui::Modifiers::NONE,
+            egui::Modifiers {
+                ctrl: true,
+                shift: true,
+                ..Default::default()
+            },
+            egui::Modifiers {
+                ctrl: true,
+                alt: true,
+                ..Default::default()
+            },
+        ] {
+            let _ = root_keyboard(&ctx, &mut app, size, egui::Key::Num3, modifiers);
+            assert_eq!(app.tab, Tab::Updates);
+        }
+        let _ = root_keyboard(&ctx, &mut app, size, egui::Key::Num3, egui::Modifiers::CTRL);
+        assert_eq!(app.tab, Tab::Contact);
+        let _ = root_keyboard(&ctx, &mut app, size, egui::Key::Num2, egui::Modifiers::CTRL);
+        assert_eq!(app.email, "local-test123@example.invalid");
+        assert!(app.consent);
+        assert!(!app.mail_busy);
+        assert_eq!(app.tunnel_ui.fixture_readiness(), (true, true, true));
+        app.request_quit(&ctx);
+        assert!(app.confirm_discard_on_quit);
+        let f = root_keyboard(&ctx, &mut app, size, egui::Key::Num1, egui::Modifiers::CTRL);
+        assert_eq!(app.tab, Tab::Updates);
+        assert!(visible_text_pos(&f, "Keep working", size).is_some());
+        assert!(app.confirm_discard_on_quit);
+    }
+
     #[test]
     fn actual_opt_in_display_size_survives_new_session_and_forget_preserves_recovery() {
         use routerune_desktop_native::display_preference::{DisplaySize, DisplayStore};
@@ -1895,7 +2154,8 @@ mod workspace_tests {
             "changing scale alone never saves"
         );
         let f = click(&ctx, &mut app, logical, &f, "Aa 115%");
-        let f = click(&ctx, &mut app, logical, &f, "Remember size on device");
+        let _ = click(&ctx, &mut app, logical, &f, "Remember size on device");
+        let f = menu_scroll_to_control(&ctx, &mut app, logical, "Remember current size");
         let _ = click(&ctx, &mut app, logical, &f, "Remember current size");
         assert_eq!(store.load().unwrap(), Some(DisplaySize::Larger));
         // A completely new window/context reads only the opted-in preset.
@@ -1918,7 +2178,8 @@ mod workspace_tests {
         let f = draw(&ctx, &mut app, larger, vec![]);
         assert_eq!(store.load().unwrap(), Some(DisplaySize::Larger));
         let f = click(&ctx, &mut app, larger, &f, "Aa 130%");
-        let f = click(&ctx, &mut app, larger, &f, "Remember size on device");
+        let _ = click(&ctx, &mut app, larger, &f, "Remember size on device");
+        let f = menu_scroll_to_control(&ctx, &mut app, larger, "Forget remembered size");
         let _ = click(&ctx, &mut app, larger, &f, "Forget remembered size");
         assert_eq!(store.load().unwrap(), None);
         assert!(
