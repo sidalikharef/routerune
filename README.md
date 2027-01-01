@@ -27,6 +27,8 @@ cargo run --locked --release
 
 On Linux, use `--no-default-features --features gui` to test the window without tray libraries if needed. Default builds include the native tray. Rustup users can add `+stable` after `cargo`; distro Cargo (e.g. Fedora) must omit it. The desktop never represents a dry-run as connected. Linux has a separate personal VPN Connect/Disconnect path through an existing, authorized NetworkManager WireGuard profile; see [first-time Fedora setup](apps/desktop-native/#fedora-first-connection-proton-or-your-own-relay). It may route all device traffic; game-only routing and game latency improvement remain unverified. Windows has a dedicated official WireGuard service test path ([first-time setup](apps/desktop-native/#windows-first-connection)); game-specific routing and measured Riot latency still require real-device evidence.
 
+For exact CI artifact verification and owner-only physical desktop acceptance, see the [native preview checklist](docs/owner-preview-acceptance.md). This is an unsigned development preview, not a public release.
+
 ## Start (Rust CLI)
 
 Install Rust 1.85.1 (see [toolchain](rust-toolchain.toml)), Linux iproute2 and GNU coreutils. Then:

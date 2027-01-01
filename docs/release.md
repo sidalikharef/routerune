@@ -3,7 +3,7 @@ No binary release exists yet. Keep development snapshots distinct from tested re
 
 1. Review open security/functional regressions and approve scope against roadmap.
 2. Build a clean checkout of the exact tag with the pinned Rust toolchain and committed Cargo.lock; run formatting, lint, unit/integration tests, locked release build. Record toolchain, OS, architecture and commit; don't claim cross-platform or bit-for-bit reproducibility without evidence.
-3. Verify installation and CLI behavior on supported Linux systems and native desktop behavior on Linux/Windows. Real WireGuard fixtures must be operator-authorized and isolated. Disposable controller tests exist, but physical game tests, actual game-traffic redirection and repeat gameplay RTT evidence remain pending.
+3. Follow the [owner native preview acceptance checklist](owner-preview-acceptance.md). Verify installation and CLI behavior on supported Linux systems and native desktop behavior on Linux/Windows. Real WireGuard fixtures must be operator-authorized and isolated. Disposable controller tests exist, but physical game tests, actual game-traffic redirection and repeat gameplay RTT evidence remain pending.
 4. Generate release notes, artifact SHA-256 checksums, third-party license inventory and SBOM if dependencies are introduced. Prefer provenance/signature verification and clear signing policy before distributing binaries.
    Native desktop CI attaches a separate target-specific Cargo dependency/license
    declaration inventory for Linux and Windows (exact checkout revision, Cargo.lock
