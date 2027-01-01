@@ -13,8 +13,10 @@ window or its visible tray icon. If exclusive access cannot be verified,
 no controller starts. On Linux the marker is under
 `$HOME/.local/state/cc.sidalikharef.RouteRune-controller`, and on Windows
 under `%LOCALAPPDATA%\cc.sidalikharef.RouteRune-controller`. It contains no
-PID, identifiers, credentials or connection state. The OS releases the lock
-when the controller process exits, and the unchanged empty marker is reusable.
+PID, identifiers, credentials or connection state. The controller explicitly releases its lock on normal shutdown after its
+event loop ends, even if a local child is briefly inheriting the handle. The
+OS still releases the lock on abrupt exit when its handles close. The
+unchanged empty marker is reusable.
 Do not delete that marker while a controller may be running (the app never
 unlinks it). No process is terminated or taken over automatically. This is an
 ordinary same-account launch guard, not a boundary against deliberate
@@ -170,6 +172,38 @@ Use Rust stable and Cargo. From this directory:
 
 The core-only tests exercise relay ID validation, dry-run contract rejection, consent/HTTPS guards, local provider discovery, safe recovery and evidence expiration. The GUI-feature tests render the native status card headlessly at several widths with isolated fixture states, without starting an actual connection. Default builds include the UI and native tray. To build without tray, use `cargo build --release --no-default-features --features gui`. Dependencies are pinned and Cargo.lock is committed. Use --locked for repeatable builds.
 
+### Offline native fixture gallery
+
+The [project gallery](../../README.md#native-ui-gallery) contains actual
+egui app-content captures, not mockups, real profiles or measured results.
+The build-details view below shows the real local debug build's identity
+(unknown revision is expected for a local build without embedded revision).
+The fixture capture is Linux-only, uses Mesa's surfaceless EGL and the
+same native egui_glow painter, and never starts the application event loop,
+tray, profile discovery, connection operations, server requests or probes.
+
+<p align="center"><img src="../../assets/screenshots/contact.png" width="280" alt="Actual local debug fixture Contact and Build Details screen"><br><strong>Offline local build-details fixture</strong></p>
+
+To reproduce the captures from this directory on Linux with Mesa EGL/OpenGL
+available, use the existing Rust dependencies and an explicitly new empty
+output directory. The ignored developer test is not executed by ordinary
+tests and is not part of any release binary:
+
+```sh
+OUT="$(mktemp -d)"
+LIBGL_ALWAYS_SOFTWARE=1 ROUTERUNE_GALLERY_OUT="$OUT" \
+  cargo test --locked --no-default-features --features gui \
+  capture_native_fixture_gallery -- --ignored
+printf 'Fixture PNGs: %s\n' "$OUT"
+```
+
+The test reads back the real rendered framebuffer at 2x pixel density in
+permitted window sizes, flips rows to PNG orientation, and writes new PNGs
+only. It does not retouch pixels or measure gameplay. Fonts/Mesa versions
+may change exact pixel output across systems. Visually review each image
+before replacing the checked-in gallery; never portray a synthetic result
+as a real connection or speed improvement.
+
 Fedora/Linux: install a C compiler, pkg-config, OpenGL/X11/Wayland development dependencies as required by eframe, GTK 3 development headers and compatible AppIndicator/Ayatana AppIndicator libraries for tray-icon. GNOME may need an AppIndicator/KStatusNotifierItem extension. The GTK event loop lives in its own thread on Linux; Windows uses the existing native event loop. The Hide to tray button requires an explicit checkbox confirmation that the icon is visible; window-manager Close and Quit exit normally, and tray failure does not automatically hide the window. Actual GNOME/Wayland tray availability and hidden-window restore require desktop hardware/session verification.
 
 Windows: use stable MSVC Rust and Visual Studio C++ build tools, then the same build command. Use a dedicated official WireGuard service as described below. The game route planner remains dry-run only. No installer, signing or auto-updater is provided.
@@ -181,7 +215,7 @@ Development status: core and GUI builds are tested in native CI. The isolated Li
 
 ## Preview artifacts and Fedora packaging
 
-Download the appropriate **unsigned development preview artifact** from the successful [Native desktop build workflow](https://github.com/sidalikharef/routerune/actions/workflows/native-desktop.yml) and extract it to a fresh folder. Each preview contains the exact x86-64 native executable, project logo, license, this documentation, `build-info.json` with the checked-out Git revision, and `SHA256SUMS`. This is not a signed release. Verify checksums against the CI artifact before use; a checksum by itself does not establish who produced a binary. On Linux run `sha256sum -c SHA256SUMS`; on Windows compare `Get-FileHash -Algorithm SHA256 .\routerune-desktop.exe` to its entry in `SHA256SUMS`. Never substitute a public relay or game config while testing. On Fedora install the distribution's normal GTK and indicator runtime libraries; for building the tray version, these official Fedora packages are relevant: [gtk3-devel](https://packages.fedoraproject.org/pkgs/gtk3/gtk3-devel/), [libappindicator-gtk3-devel](https://packages.fedoraproject.org/pkgs/libappindicator/libappindicator-gtk3-devel/), or [libayatana-appindicator-gtk3-devel](https://packages.fedoraproject.org/pkgs/libayatana-appindicator/libayatana-appindicator-gtk3-devel/). GNOME may require an AppIndicator extension. Other normal OpenGL/Wayland/X11 compile dependencies may be needed. Build locally with `cargo build --locked --release` from this directory for your distro's ABI. The no-tray fallback is `cargo build --locked --release --no-default-features --features gui`. Set executable permissions on an extracted Linux binary (`chmod +x routerune-desktop`) for portable use. For an optional normal application-menu launcher with the RouteRune logo, run these from the verified extracted Linux preview as your ordinary user (requires the system Python 3.11+; no extra Python dependencies):
+Download the appropriate **unsigned development preview artifact** from the successful [Native desktop build workflow](https://github.com/sidalikharef/routerune/actions/workflows/native-desktop.yml) and verify the ZIP before extracting it to a fresh folder using the instructions below. Each preview contains the exact x86-64 native executable, project logo, license, this documentation, `build-info.json` with the checked-out Git revision, and `SHA256SUMS`. This is not a signed release. Verify checksums against the CI artifact before use; a checksum by itself does not establish who produced a binary. On Linux run `sha256sum -c SHA256SUMS`; on Windows compare `Get-FileHash -Algorithm SHA256 .\routerune-desktop.exe` to its entry in `SHA256SUMS`. Never substitute a public relay or game config while testing. On Fedora install the distribution's normal GTK and indicator runtime libraries; for building the tray version, these official Fedora packages are relevant: [gtk3-devel](https://packages.fedoraproject.org/pkgs/gtk3/gtk3-devel/), [libappindicator-gtk3-devel](https://packages.fedoraproject.org/pkgs/libappindicator/libappindicator-gtk3-devel/), or [libayatana-appindicator-gtk3-devel](https://packages.fedoraproject.org/pkgs/libayatana-appindicator/libayatana-appindicator-gtk3-devel/). GNOME may require an AppIndicator extension. Other normal OpenGL/Wayland/X11 compile dependencies may be needed. Build locally with `cargo build --locked --release` from this directory for your distro's ABI. The no-tray fallback is `cargo build --locked --release --no-default-features --features gui`. Set executable permissions on an extracted Linux binary (`chmod +x routerune-desktop`) for portable use. For an optional normal application-menu launcher with the RouteRune logo, run these from the verified extracted Linux preview as your ordinary user (requires the system Python 3.11+; no extra Python dependencies):
 
 ```sh
 python3 install-linux.py install

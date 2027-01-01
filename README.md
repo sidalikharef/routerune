@@ -27,6 +27,28 @@ cargo run --locked --release
 
 On Linux, use `--no-default-features --features gui` to test the window without tray libraries if needed. Default builds include the native tray. Rustup users can add `+stable` after `cargo`; distro Cargo (e.g. Fedora) must omit it. The desktop never represents a dry-run as connected. Linux has a separate personal VPN Connect/Disconnect path through an existing, authorized NetworkManager WireGuard profile; see [first-time Fedora setup](apps/desktop-native/#fedora-first-connection-proton-or-your-own-relay). It may route all device traffic; game-only routing and game latency improvement remain unverified. Windows has a dedicated official WireGuard service test path ([first-time setup](apps/desktop-native/#windows-first-connection)); game-specific routing and measured Riot latency still require real-device evidence.
 
+### Native UI gallery
+
+**Actual native UI, offline synthetic fixtures.** These are unretouched
+app-content captures rendered by the same egui/eframe OpenGL painter used
+by the desktop application. No real profiles, connection, network activity
+or gameplay measurements were used. The comparison explicitly demonstrates
+a synthetic slower tunnel, not a performance claim.
+
+<table>
+<tr>
+<td align="center"><img src="assets/screenshots/connection.png" width="290" alt="Connection workspace, synthetic unconnected profile and explicit authorization"><br><strong>Local profile and consent</strong></td>
+<td align="center"><img src="assets/screenshots/recovery.png" width="290" alt="Synthetic uncertain connection, recovery required and focused Disconnect control"><br><strong>Recovery control</strong></td>
+</tr>
+<tr>
+<td align="center"><img src="assets/screenshots/comparison.png" width="290" alt="Manual comparison showing synthetic direct 80 ms, tunnel 110 ms and direct after 82 ms; no live measurements"><br><strong>Manual comparison</strong></td>
+<td align="center"><img src="assets/screenshots/relay-plan.png" width="290" alt="Offline game route planner, direct route and no measured candidates"><br><strong>Offline relay planning</strong></td>
+</tr>
+</table>
+
+See [build details and capture reproduction](apps/desktop-native/#offline-native-fixture-gallery).
+These captures do not substitute for physical Windows/Linux testing.
+
 For exact CI artifact verification and owner-only physical desktop acceptance, see the [native preview checklist](docs/owner-preview-acceptance.md). This is an unsigned development preview, not a public release.
 
 ## Start (Rust CLI)

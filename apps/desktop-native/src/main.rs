@@ -3,6 +3,8 @@ mod comparison_csv_ui;
 mod connection_diagnostics_ui;
 mod display_preference_ui;
 mod dry_run_plan_ui;
+#[cfg(all(test, not(feature = "tray"), target_os = "linux"))]
+mod gallery_capture;
 mod guided_capture_ui;
 mod helper_ui;
 mod latency_journal_ui;
@@ -885,7 +887,7 @@ impl App {
                             "Ctrl+3 · Contact us",
                             "Alt+1/2/3 · Connection / Compare / Relay plan",
                             "Alt+4/5/6/7 · Compare entry / review / history / top",
-                            "Ctrl + / − / 0 · Size / reset",
+                            "Ctrl + / - / 0 · Size / reset",
                             "Tab / Shift+Tab · Move focus",
                             "Escape · Close menu",
                         ] {
@@ -1313,6 +1315,28 @@ mod workspace_tests {
             }],
         )
     }
+    #[test]
+    fn native_ui_labels_use_supported_default_font_glyphs() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            let font = egui::FontId::proportional(14.0);
+            ctx.fonts(|fonts| {
+                for label in [
+                    "• ·",
+                    "Direct, then tunnel, then direct.",
+                    "Finish direct before > tunnel",
+                    "Lower direct median - tunnel median:",
+                    "Ctrl + / - / 0",
+                ] {
+                    assert!(
+                        fonts.has_glyphs(&font, label),
+                        "Unsupported native label: {label}"
+                    );
+                }
+            });
+        });
+    }
+
     #[test]
     fn compact_workspaces_are_visible_and_keyboard_pointer_preserve_drafts() {
         for size in [egui::vec2(340.0, 430.0), egui::vec2(390.0, 560.0)] {

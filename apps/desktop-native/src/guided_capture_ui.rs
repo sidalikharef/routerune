@@ -136,9 +136,9 @@ impl GuidedUi {
                         self.notice.clear();
                     }
                     let next = match phase {
-                        Phase::DirectBefore => "Finish direct before → tunnel",
-                        Phase::Tunnel => "Finish tunnel → direct after",
-                        Phase::DirectAfter => "Finish direct after → review",
+                        Phase::DirectBefore => "Finish direct before > tunnel",
+                        Phase::Tunnel => "Finish tunnel > direct after",
+                        Phase::DirectAfter => "Finish direct after > review",
                         _ => unreachable!("active capture round"),
                     };
                     if ui.add_enabled(self.capture.current().len() == self.capture.target(), egui::Button::new(next)).clicked() {
@@ -292,7 +292,7 @@ mod tests {
         assert!(find(&f, "Last reading: 72 ms").is_some());
         let (f, _) = h.click(&f, "Undo last reading");
         assert_eq!(h.model.capture.counts(), [0, 0, 0]);
-        let (f, _) = h.click(&f, "Finish direct before → tunnel");
+        let (f, _) = h.click(&f, "Finish direct before > tunnel");
         assert_eq!(h.model.capture.phase(), Phase::DirectBefore);
         let (f, _) = h.click(&f, "Discard capture draft");
         assert!(find(&f, "Discard captured readings").is_some());
@@ -309,9 +309,9 @@ mod tests {
         let f = h.open();
         let _ = h.click(&f, "Start capture draft");
         for (phase, next, value) in [
-            (Phase::DirectBefore, "Finish direct before → tunnel", "80"),
-            (Phase::Tunnel, "Finish tunnel → direct after", "60"),
-            (Phase::DirectAfter, "Finish direct after → review", "82"),
+            (Phase::DirectBefore, "Finish direct before > tunnel", "80"),
+            (Phase::Tunnel, "Finish tunnel > direct after", "60"),
+            (Phase::DirectAfter, "Finish direct after > review", "82"),
         ] {
             assert_eq!(h.model.capture.phase(), phase);
             // Core tests cover each typed validation; render the real next action.
