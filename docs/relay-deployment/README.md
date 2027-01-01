@@ -299,6 +299,21 @@ the test. This cannot prove identical end-to-end hops, gameplay RTT,
 game-specific routing, UDP loss, or the user's actual Riot server route.
 Do not feed these synthetic TCP results into the game's target-RTT importer.
 
+For a portable result, append `--redacted-json` after the authorization flag.
+Optionally redirect stdout to a local report file while keeping stdin connected
+to the interactive terminal. Prompts and progress appear on stderr; no target
+address, interface, file path, or raw observations appear in the report.
+The JSON is emitted once, only after all three rounds complete, and contains
+`schema_version: 1`, `measurement: "tcp_connect_time"`, `direct_before`,
+`relay`, `direct_after` (each with attempts, successes, median_ms, p95_ms and
+adjacent_jitter_ms; unavailable metrics are null), and the conservative
+verdict: keep_direct, inconclusive_keep_direct or repeat_promising_relay.
+Exit codes remain 0 for a promising test requiring repetition, 2 for a
+completed direct fallback, or 1 for invalid input/aborted measurement.
+Review the report before sharing; it is not a proof of game latency or UDP loss,
+nor eligible native game-route evidence. No report is emitted on a canceled
+or aborted measurement.
+
 The real Fedora owner test on a Norway free VPN displayed 80 ms direct vs
 170 ms tunneled in a browser EU West check (owner also observed 110–145 ms
 tunneled). That is a negative route result, not a measurement of the
