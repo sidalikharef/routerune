@@ -1067,6 +1067,45 @@ fn make_tray(
         .with_menu(Box::new(menu))
         .build()?)
 }
+struct ControllerNotice {
+    reason: routerune_desktop_native::instance_guard::InstanceFailure,
+}
+
+impl ControllerNotice {
+    fn render(&self, ctx: &egui::Context) {
+        use routerune_desktop_native::instance_guard::InstanceFailure;
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(NAVY).inner_margin(18))
+            .show(ctx, |ui| {
+                ui.label(RichText::new("RouteRune").size(24.0).strong().color(PAPER));
+                ui.label(RichText::new("LOCAL-FIRST NETWORK TOOLS").small().strong().color(MINT));
+                ui.add_space(12.0);
+                egui::Frame::new().fill(CARD).inner_margin(12).corner_radius(10)
+                    .show(ui, |ui| {
+                        match self.reason {
+                            InstanceFailure::AlreadyRunning => {
+                                ui.label(RichText::new("RouteRune is already open").strong().size(18.0).color(WARN));
+                                ui.label(RichText::new("Use the existing RouteRune window or its visible tray icon.").color(PAPER));
+                            }
+                            InstanceFailure::Unavailable => {
+                                ui.label(RichText::new("Controller unavailable").strong().size(18.0).color(WARN));
+                                ui.label(RichText::new("Could not verify exclusive access for this local account. Close existing RouteRune windows, check local marker access and retry. Do not remove a marker while a controller may be running.").color(PAPER));
+                            }
+                        }
+                        ui.label(RichText::new("This window cannot discover, activate or disconnect a profile. No connection controls were started.").small().color(MUTED));
+                        if ui.button("Close this window").clicked() {
+                            ctx.send_viewport_cmd(ViewportCommand::Close);
+                        }
+                    });
+            });
+    }
+}
+impl eframe::App for ControllerNotice {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.render(ctx);
+    }
+}
+
 fn main() -> eframe::Result<()> {
     // Exit before loading graphics, creating tray or doing local/network checks.
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--build-info")) {
@@ -1081,6 +1120,9 @@ fn main() -> eframe::Result<()> {
         }
         return Ok(());
     }
+    // Exclusively acquire the local controller before constructing App,
+    // tray, preference loading or any discovery/activation state.
+    let controller = routerune_desktop_native::instance_guard::InstanceGuard::local();
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([390.0, 560.0])
         .with_min_inner_size([340.0, 430.0])
@@ -1100,11 +1142,27 @@ fn main() -> eframe::Result<()> {
         viewport,
         ..Default::default()
     };
-    eframe::run_native(
-        "RouteRune",
-        options,
-        Box::new(|cc| Ok(Box::new(App::new(&cc.egui_ctx)))),
-    )
+    match controller {
+        Ok(guard) => {
+            let result = eframe::run_native(
+                "RouteRune",
+                options,
+                Box::new(|cc| Ok(Box::new(App::new(&cc.egui_ctx)))),
+            );
+            // Hold until the normal controller event loop ends. No process
+            // termination, takeover or marker deletion.
+            drop(guard);
+            result
+        }
+        Err(reason) => eframe::run_native(
+            "RouteRune · Controller unavailable",
+            options,
+            Box::new(move |cc| {
+                cc.egui_ctx.set_visuals(egui::Visuals::dark());
+                Ok(Box::new(ControllerNotice { reason }))
+            }),
+        ),
+    }
 }
 
 #[cfg(all(test, not(feature = "tray")))]
@@ -1674,6 +1732,57 @@ mod workspace_tests {
         assert!(!app.confirm_discard_on_quit);
         scroll_to_control(&ctx, &mut app, logical, "Disconnect");
     }
+    #[test]
+    fn blocked_controller_window_is_close_only_at_compact_size() {
+        use routerune_desktop_native::instance_guard::InstanceFailure;
+        for (reason, heading) in [
+            (InstanceFailure::AlreadyRunning, "RouteRune is already open"),
+            (InstanceFailure::Unavailable, "Controller unavailable"),
+        ] {
+            let ctx = egui::Context::default();
+            let size = egui::vec2(340.0, 430.0);
+            let notice = ControllerNotice { reason };
+            let draw = |events| {
+                ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| notice.render(ctx),
+                )
+            };
+            let _ = draw(vec![]);
+            let f = draw(vec![]);
+            assert!(visible_text_pos(&f, heading, size).is_some());
+            assert!(text_pos(&f,"This window cannot discover, activate or disconnect a profile. No connection controls were started.").is_some());
+            for label in [
+                "Connect",
+                "Disconnect",
+                "Refresh",
+                "Subscribe",
+                "Relay plan",
+                "Hide to tray",
+                "Connection controls",
+            ] {
+                assert!(
+                    text_pos(&f, label).is_none(),
+                    "blocked window exposed {label}"
+                );
+            }
+            let pos = visible_text_pos(&f, "Close this window", size).unwrap();
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let _ = draw(vec![egui::Event::PointerMoved(pos), button(true)]);
+            let closed = draw(vec![button(false)]);
+            assert!(viewport_has(&closed, ViewportCommand::Close));
+        }
+    }
+
     #[cfg(target_os = "linux")]
     fn preview_fixture(action: Action, id: &str) -> Plan {
         let steps: &[&str] = match action {

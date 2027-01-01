@@ -4,6 +4,23 @@ Compact cross-platform Rust UI using egui/eframe's native OpenGL glow renderer, 
 
 The **Aa** menu offers 100%, 115% and 130% display presets; keyboard Ctrl+/−/0 works for this session. Optionally expand **Remember size on device** and explicitly choose **Remember current size**. Only the selected preset is stored in the tiny versioned display-preference-v1.json under the RouteRune user-data directory. Starting without a remembered size creates no file; malformed, oversized, symlinked or locked preferences fail safely without overwriting. Session changes are not saved automatically. **Forget remembered size** removes only the exact observed preference; the current session is unchanged. Reset display size is session-only unless you explicitly remember it. No other app settings, profiles, paths or benchmark data are stored by this preference.
 
+## One local controller at a time
+
+Before creating the normal window, tray or local profile discovery, RouteRune
+takes an exclusive OS lifetime lock on an empty private per-account marker.
+A second launch opens only a close-only guidance window; use the original
+window or its visible tray icon. If exclusive access cannot be verified,
+no controller starts. On Linux the marker is under
+`$HOME/.local/state/cc.sidalikharef.RouteRune-controller`, and on Windows
+under `%LOCALAPPDATA%\cc.sidalikharef.RouteRune-controller`. It contains no
+PID, identifiers, credentials or connection state. The OS releases the lock
+when the controller process exits, and the unchanged empty marker is reusable.
+Do not delete that marker while a controller may be running (the app never
+unlinks it). No process is terminated or taken over automatically. This is an
+ordinary same-account launch guard, not a boundary against deliberate
+same-user file manipulation or different user accounts. `--build-info` exits
+before acquiring it, loading graphics or performing any local checks.
+
 ## Safety and scope
 
 The Linux Connect tab now requests activation/deactivation of a **dedicated, user-imported NetworkManager WireGuard profile** using the operating system's existing permissions (no elevated desktop process, no shell, no private-key reads). This is a **personal full-device VPN test**, not game-only routing, and may affect all Internet traffic and DNS. The game-route workspace and experimental isolated helper are still dry-run only; Windows has a separate dedicated-service personal tunnel path, described below. Game-only routes remain disabled.
@@ -24,7 +41,7 @@ The Linux Connect tab now requests activation/deactivation of a **dedicated, use
    The import may activate a VPN. Do not do this over a remote/SSH connection; stop other active VPNs first. Use a dedicated profile exclusively in RouteRune. No change is made to existing profiles by the app.
 3. Launch RouteRune. The app scans local profiles read-only on launch and lists only eligible manual-start WireGuard profiles. Profiles with enabled or unknown autoconnect are counted separately with setup guidance; use **Refresh** after changing system profiles. Connect still rechecks the profile and active OS state before activation. Choose your dedicated profile, confirm the routing scope, and click **Connect**. NetworkManager may require authorization through the normal OS permissions. The app never calls sudo or asks for passwords.
 4. Optionally tick the explicit Proton `ip.me` IPv4 HTTPS verification box (or click the verification button later). `curl` is required for this optional check; it binds the request to the exact interface, disables proxies and redirects, and checks a valid IP response. The IP is not stored or displayed. Proton sees the request; no automatic telemetry. A successful result is traffic evidence, not a numeric handshake timestamp, game RTT, IPv6/DNS leak or kill-switch guarantee. A failed check leaves active/unverified status rather than pretending the tunnel works.
-5. Click **Disconnect**. The app checks NetworkManager for inactivity and prevents normal quit during a managed or uncertain connection. If the app is killed, use system network settings or `nmcli connection down uuid YOUR_PROFILE_UUID` to disconnect. The app shows an explicit conflict when another VPN is active and refuses already-active profiles and autoconnect. It does not delete or edit profiles. It revalidates the selected UUID as WireGuard before deactivation and never takes over an externally active profile. Past traffic checks are timestamped and expire in the UI; an uncertain state requires explicit disconnect/recovery. Do not run multiple controllers against the same profile.
+5. Click **Disconnect**. The app checks NetworkManager for inactivity and prevents normal quit during a managed or uncertain connection. If the app is killed, use system network settings or `nmcli connection down uuid YOUR_PROFILE_UUID` to disconnect. The app shows an explicit conflict when another VPN is active and refuses already-active profiles and autoconnect. It does not delete or edit profiles. It revalidates the selected UUID as WireGuard before deactivation and never takes over an externally active profile. Past traffic checks are timestamped and expire in the UI; an uncertain state requires explicit disconnect/recovery. Use only the single ordinary same-account controller for this dedicated profile; do not run competing external controllers.
 
 ### Connection diagnostics
 
