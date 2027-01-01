@@ -1,5 +1,6 @@
 pub mod connection_diagnostics;
 pub mod latency_journal;
+pub mod manual_capture;
 pub mod nm_tunnel;
 pub mod ping_compare;
 pub mod relay_workspace;

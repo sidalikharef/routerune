@@ -1,4 +1,8 @@
-use crate::{latency_journal_ui::JournalUi, CARD, MINT, MUTED, PAPER, WARN};
+use crate::{
+    guided_capture_ui::GuidedUi,
+    latency_journal_ui::{session_chart, JournalUi},
+    CARD, MINT, MUTED, PAPER, WARN,
+};
 use eframe::egui::{self, RichText};
 use routerune_desktop_native::ping_compare::{self, Stats, Verdict};
 
@@ -11,6 +15,8 @@ pub struct PingUi {
     comparable: bool,
     disconnected: bool,
     journal: JournalUi,
+    guided: GuidedUi,
+    capture_applied: bool,
 }
 
 fn round(ui: &mut egui::Ui, label: &str, raw: &mut String) -> bool {
@@ -26,11 +32,9 @@ fn round(ui: &mut egui::Ui, label: &str, raw: &mut String) -> bool {
                 .small(),
             );
         } else if !raw.trim().is_empty() {
-            ui.label(
-                RichText::new("10–60 valid readings needed")
-                    .small()
-                    .color(WARN),
-            );
+            if let Err(error) = ping_compare::stats(raw) {
+                ui.label(RichText::new(error).small().color(WARN));
+            }
         }
     });
     ui.add(
@@ -56,6 +60,16 @@ fn metric(ui: &mut egui::Ui, title: &str, value: Stats) {
 }
 
 impl PingUi {
+    fn apply_capture(&mut self, [before, tunnel, after]: [String; 3]) {
+        self.before = before;
+        self.tunnel = tunnel;
+        self.after = after;
+        // Capturing values never constitutes authorization or comparability.
+        // The existing connection-problem flag remains conservative.
+        self.comparable = false;
+        self.journal.reset_current();
+        self.capture_applied = true;
+    }
     pub fn render(&mut self, ui: &mut egui::Ui) {
         ui.label(
             RichText::new("Compare actual in-game samples")
@@ -80,6 +94,17 @@ impl PingUi {
         {
             self.comparable = false;
             self.journal.changed();
+            self.capture_applied = false;
+        }
+
+        let existing_draft = [&self.before, &self.tunnel, &self.after]
+            .iter()
+            .any(|r| !r.trim().is_empty());
+        if let Some(rounds) = self.guided.render(ui, existing_draft) {
+            self.apply_capture(rounds);
+        }
+        if self.capture_applied {
+            ui.label(RichText::new("Captured readings copied below. Review comparable conditions and any connection problem before saving.").small().color(MINT));
         }
 
         for (label, raw) in [
@@ -90,12 +115,22 @@ impl PingUi {
             if round(ui, label, raw) {
                 self.comparable = false;
                 self.journal.changed();
+                self.guided.invalidate_replace();
+                self.capture_applied = false;
             }
         }
-        let rounds_ready = !self.region.trim().is_empty()
-            && [&self.before, &self.tunnel, &self.after]
-                .iter()
-                .all(|raw| ping_compare::stats(raw).is_ok());
+        let counts = [&self.before, &self.tunnel, &self.after]
+            .map(|raw| ping_compare::stats(raw).map(|stats| stats.count));
+        let individually_ready = counts.iter().all(Result::is_ok);
+        let equal_counts = individually_ready && counts[0] == counts[1] && counts[1] == counts[2];
+        let rounds_ready = !self.region.trim().is_empty() && equal_counts;
+        if individually_ready && !equal_counts {
+            ui.label(
+                RichText::new("Use the same number of samples in every round before confirming.")
+                    .small()
+                    .color(WARN),
+            );
+        }
         ui.add_enabled_ui(rounds_ready, |ui| {
             if ui
                 .checkbox(
@@ -164,6 +199,7 @@ impl PingUi {
                             metric(ui, "Direct before", c.direct_before);
                             metric(ui, "Tunnel", c.tunnel);
                             metric(ui, "Direct after", c.direct_after);
+                            ui.collapsing("Three-round chart", |ui| session_chart(ui, c));
                             // Do not advertise an apparent gain when the underlying
                             // comparison is unstable or a disconnect was reported.
                             if matches!(
@@ -205,6 +241,8 @@ impl PingUi {
             self.comparable = false;
             self.disconnected = false;
             self.journal.reset_current();
+            self.guided.invalidate_replace();
+            self.capture_applied = false;
         }
         self.journal.history(ui);
     }
@@ -274,5 +312,33 @@ mod tests {
         let text = painted(&mut ui);
         assert!(text.contains("Connection problem"));
         assert!(!text.contains("Lower direct median"), "{text}");
+    }
+    #[test]
+    fn unequal_counts_fail_before_consent_and_capture_never_inherits_old_confirmation() {
+        let values = ["80"; 10].join(" ");
+        let mut ui = PingUi {
+            region: "local existing label".into(),
+            before: values.clone(),
+            tunnel: ["60"; 11].join(" "),
+            after: values.clone(),
+            comparable: true,
+            disconnected: true,
+            ..Default::default()
+        };
+        let frame = painted(&mut ui);
+        assert!(frame.contains("Use the same number of samples in every round before confirming."));
+        assert!(!frame.contains("Save locally"));
+        ui.apply_capture([values.clone(), ["60"; 10].join(" "), values]);
+        assert_eq!(ui.region, "local existing label");
+        assert!(ui.disconnected);
+        assert!(!ui.comparable);
+        let frame = painted(&mut ui);
+        assert!(frame.contains("Captured readings copied below."));
+        assert!(!frame.contains("Save locally"));
+        ui.comparable = true;
+        let frame = painted(&mut ui);
+        assert!(frame.contains("Save locally"));
+        assert!(frame.contains("Connection problem"));
+        assert!(!frame.contains("Lower direct median"));
     }
 }
