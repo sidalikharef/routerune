@@ -193,6 +193,10 @@ Do not paste private keys, credentials, local relay files or private addresses i
 
 The **Latency comparison · manual** panel compares manually recorded in-game latency (direct → tunnel → direct) with equal sample counts, median and p95. It labels drifting baselines and connection problems, and only flags a sampled gain if the tunnel median is at least 5 ms lower than both direct rounds with no worse p95. No packets are sent to game servers and no automated game/client access occurs. The measured game preset includes League of Legends; the relay region filter remains distinct from Riot account region.
 
+### Navigate a compact comparison
+
+In Compare, the sticky **Jump** menu reaches the manual entry (Alt+4), review (Alt+5), saved comparison disclosure (Alt+6), or top (Alt+7), even when using larger text in the small window. Jumps focus and reveal the target heading without editing inputs, changing confirmation or opening/loading/saving the local journal. Connection recovery controls remain in their own workspace and are always available when a managed profile needs recovery.
+
 ### Round quality checklist
 
 Before confirming comparable conditions, expand **Round quality checklist** and mark any direct-before, tunnel or direct-after round that was interrupted/incomplete or measured under changed conditions. An unmarked round is not evidence of quality; the normal explicit same-conditions confirmation is still required. Any flag pauses comparison, raw chart and save/copy until you recheck or replace the affected measurements and explicitly clear the flag. Changes, replacements and clearing flags reset previous comparability consent. Existing tunnel connection-problem caution remains separate and is never silently cleared by import. The flags are temporary and are not written into saved aggregates or reports; **Clear current comparison** resets them along with the current draft.
