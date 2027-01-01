@@ -20,6 +20,7 @@ pub struct JournalUi {
     delete_review: Option<DeleteReview>,
     filter_game: Option<GameTag>,
     filter_region: Option<RegionTag>,
+    paired_review: PairedReview,
     portable_text: String,
     portable_review: Option<PortableReview>,
     portable_confirmed: bool,
@@ -126,6 +127,7 @@ impl JournalUi {
                         .map(|sessions| (session, sessions))
                 }) {
                     Ok((session, sessions)) => {
+                        self.paired_review.clear();
                         self.sessions = sessions;
                         self.loaded = true;
                         self.saved_current = Some(session);
@@ -135,6 +137,7 @@ impl JournalUi {
                         self.notice = "Comparison saved on this device.".into();
                     }
                     Err(e) => {
+                        self.paired_review.clear();
                         self.loaded = false;
                         self.sessions.clear();
                         self.confirm_clear = None;
@@ -176,6 +179,7 @@ impl JournalUi {
                 self.notice = error;
                 self.loaded = false;
                 self.sessions.clear();
+                self.paired_review.clear();
                 self.invalidate_portable_review();
             }
         }
@@ -184,6 +188,7 @@ impl JournalUi {
         let Some(review) = self.delete_review.take() else {
             return;
         };
+        self.paired_review.clear();
         let result = self
             .store()
             .and_then(|journal| journal.delete_reviewed(review));
@@ -214,6 +219,7 @@ impl JournalUi {
                 self.notice = error;
                 self.loaded = false;
                 self.sessions.clear();
+                self.paired_review.clear();
                 self.invalidate_portable_review();
             }
         }
@@ -222,6 +228,7 @@ impl JournalUi {
         let Some(review) = self.confirm_clear.take() else {
             return;
         };
+        self.paired_review.clear();
         let result = self
             .store()
             .and_then(|journal| journal.clear_reviewed(review));
@@ -301,6 +308,7 @@ impl JournalUi {
                     });
                     ui.checkbox(&mut self.portable_confirmed, "These are my authorized manual observations; append the new comparisons.");
                     if ui.add_enabled(self.portable_confirmed, egui::Button::new("Merge portable journal")).clicked() {
+                        self.paired_review.clear();
                         let merged = self.store().and_then(|journal| journal.merge_portable(review));
                         self.delete_review = None;
                         self.confirm_clear = None;
@@ -373,6 +381,7 @@ impl JournalUi {
             self.filter_region = None;
         }
         if old != (self.filter_game, self.filter_region) {
+            self.paired_review.clear();
             self.delete_review = None;
             self.confirm_clear = None;
         }
@@ -392,6 +401,7 @@ impl JournalUi {
         let history = ui.collapsing("Saved local comparisons", |ui| {
             ui.label(RichText::new("Optional device-only journal · no account, sync or telemetry. Copy uses your clipboard; share only if you choose.").small().color(MUTED));
             if ui.button(if self.loaded { "Refresh saved history" } else { "Load saved history" }).clicked() {
+                self.paired_review.clear();
                 self.delete_review = None;
                 match self.store().and_then(|journal| journal.load()) {
                     Ok(sessions) => {
@@ -451,6 +461,7 @@ impl JournalUi {
                             Err(e) => e,
                         };
                     }
+                    self.paired_review.render(ui, &visible);
                     for (rank, (i, session)) in visible.iter().enumerate() {
                         if !self.loaded || self.sessions.get(*i) != Some(session) { break; }
                         // The journal validates each record before making it
@@ -506,6 +517,146 @@ impl JournalUi {
             ui.label(RichText::new(&self.notice).small().color(MUTED));
         }
         history.header_response
+    }
+}
+
+type SavedRun = (usize, Session);
+
+fn pair_eligible(a: SavedRun, b: SavedRun) -> bool {
+    // Unspecified or generic "Other" tags cannot even narrow a pair to
+    // the same named game/region. Exact duplicate records are not evidence
+    // of a repeat test. All conditions remain user-entered and unverified.
+    if a.0 == b.0
+        || a.1 == b.1
+        || matches!(a.1.game, GameTag::Private | GameTag::Other)
+        || matches!(a.1.region, RegionTag::Private | RegionTag::Other)
+        || a.1.game != b.1.game
+        || a.1.region != b.1.region
+        || a.1.date().is_none()
+        || b.1.date().is_none()
+    {
+        return false;
+    }
+    match (a.1.comparison(), b.1.comparison()) {
+        (Ok(first), Ok(second)) => first.direct_before.count == second.direct_before.count,
+        _ => false,
+    }
+}
+
+#[derive(Default)]
+struct PairedReview {
+    first: Option<SavedRun>,
+    second: Option<SavedRun>,
+}
+
+impl PairedReview {
+    fn clear(&mut self) {
+        self.first = None;
+        self.second = None;
+    }
+
+    fn revalidate(&mut self, visible: &[SavedRun]) {
+        if self.first.is_some_and(|first| {
+            !visible.contains(&first) || !visible.iter().any(|other| pair_eligible(first, *other))
+        }) {
+            self.clear();
+        } else if self.second.is_some_and(|second| {
+            !visible.contains(&second)
+                || !self.first.is_some_and(|first| pair_eligible(first, second))
+        }) {
+            self.second = None;
+        }
+    }
+
+    fn render(&mut self, ui: &mut egui::Ui, visible: &[SavedRun]) {
+        self.revalidate(visible);
+        ui.collapsing("Review two saved runs", |ui| {
+            ui.label(RichText::new("Inspect two distinct saved records with the same specified game and region tags and equal sample counts. Tags do not verify matching server, mode, route or network conditions.").small().color(MUTED));
+            let first_candidates: Vec<_> = visible.iter().copied()
+                .filter(|first| visible.iter().any(|second| pair_eligible(*first, *second)))
+                .collect();
+            if first_candidates.is_empty() {
+                ui.label("No two distinct records match the specified tags and sample count.");
+                return;
+            }
+            ui.label(RichText::new("Select run A").strong().color(PAPER));
+            egui::ScrollArea::vertical().id_salt("pair-first-options").max_height(92.0)
+                .auto_shrink([false, true]).show(ui, |ui| {
+                    for run in first_candidates {
+                        let label = format!("A #{} · {}", run.0 + 1, run.1.date().unwrap_or_default());
+                        if ui.selectable_label(self.first == Some(run), label).clicked() && self.first != Some(run) {
+                            self.first = Some(run);
+                            self.second = None;
+                        }
+                    }
+                });
+            if let Some(first) = self.first {
+                ui.label(RichText::new("Select run B").strong().color(PAPER));
+                egui::ScrollArea::vertical().id_salt("pair-second-options").max_height(92.0)
+                    .auto_shrink([false, true]).show(ui, |ui| {
+                        for run in visible.iter().copied().filter(|run| pair_eligible(first, *run)) {
+                            let label = format!("B #{} · {}", run.0 + 1, run.1.date().unwrap_or_default());
+                            if ui.selectable_label(self.second == Some(run), label).clicked() {
+                                self.second = Some(run);
+                            }
+                        }
+                    });
+                if ui.button("Clear paired review").clicked() {
+                    self.clear();
+                }
+            }
+            if let (Some(first), Some(second)) = (self.first, self.second) {
+                if pair_eligible(first, second) {
+                    // The individual comparisons retain their own verdict.
+                    // Only the chart scale is shared, never a cross-run score.
+                    if let (Ok(a), Ok(b)) = (first.1.comparison(), second.1.comparison()) {
+                        pair_charts(ui, first, a, second, b);
+                    }
+                }
+            }
+        });
+    }
+}
+
+fn pair_charts(ui: &mut egui::Ui, a: SavedRun, first: Comparison, b: SavedRun, second: Comparison) {
+    let scale = chart_scale(first).max(chart_scale(second));
+    ui.label(
+        RichText::new(format!("Shared chart scale · 0–{scale} ms"))
+            .strong()
+            .color(PAPER),
+    );
+    ui.label(RichText::new("Two independent manual observations. No cross-run delta, trend, ranking or route recommendation.").small().color(WARN));
+    for (name, run, c) in [("RUN A", a, first), ("RUN B", b, second)] {
+        ui.separator();
+        ui.label(
+            RichText::new(format!("{name} · #{}", run.0 + 1))
+                .strong()
+                .color(PAPER),
+        );
+        ui.label(run.1.date().unwrap_or_default());
+        ui.label(
+            RichText::new(format!("{} · {}", run.1.game.label(), run.1.region.label()))
+                .small()
+                .color(MUTED),
+        );
+        let (label, color) = match c.verdict {
+            Verdict::LowerInThisSample => ("Lower in sample", MINT),
+            Verdict::NoClearGain => ("No clear gain", MUTED),
+            Verdict::UnstableBaseline => ("Baseline changed", WARN),
+            Verdict::ConnectionProblem => ("Connection problem", WARN),
+        };
+        ui.label(
+            RichText::new(format!("This run: {label}"))
+                .strong()
+                .color(color),
+        );
+        for (label, stats) in [
+            ("Direct before", c.direct_before),
+            ("Tunnel", c.tunnel),
+            ("Direct after", c.direct_after),
+        ] {
+            chart_round(ui, label, stats, scale);
+        }
     }
 }
 
@@ -841,6 +992,303 @@ mod tests {
             assert!((bars[3] / bars[5] - 100.0 / 130.0).abs() < 0.001);
         }
     }
+    fn paired_fixture() -> Vec<Session> {
+        let first = sample_comparison();
+        let second = compare(
+            "90 90 90 90 90 90 90 90 90 160",
+            "65 65 65 65 65 65 65 65 65 140",
+            "91 91 91 91 91 91 91 91 91 170",
+            true,
+            true,
+        )
+        .unwrap();
+        vec![
+            Session::now(first, GameTag::CounterStrike2, RegionTag::EuropeWest).unwrap(),
+            Session::now(second, GameTag::CounterStrike2, RegionTag::EuropeWest).unwrap(),
+            Session::now(second, GameTag::LeagueOfLegends, RegionTag::EuropeWest).unwrap(),
+            Session::now(second, GameTag::CounterStrike2, RegionTag::AsiaPacific).unwrap(),
+            Session::now(second, GameTag::Private, RegionTag::EuropeWest).unwrap(),
+            Session::now(second, GameTag::CounterStrike2, RegionTag::Other).unwrap(),
+        ]
+    }
+
+    #[test]
+    fn pair_requires_distinct_valid_records_matching_named_tags_and_counts() {
+        let sessions = paired_fixture();
+        let a = (0, sessions[0]);
+        let b = (1, sessions[1]);
+        assert!(pair_eligible(a, b));
+        assert!(pair_eligible(b, a));
+        assert!(!pair_eligible(a, a));
+        assert!(!pair_eligible(a, (7, sessions[0])), "exact duplicate row");
+        for (i, session) in sessions.iter().copied().enumerate().skip(2) {
+            assert!(!pair_eligible(a, (i, session)));
+        }
+        let eleven = "90 90 90 90 90 90 90 90 90 90 90";
+        let wrong_count = Session::now(
+            compare(eleven, eleven, eleven, true, false).unwrap(),
+            GameTag::CounterStrike2,
+            RegionTag::EuropeWest,
+        )
+        .unwrap();
+        assert!(!pair_eligible(a, (9, wrong_count)));
+        let x = Session::now(sample_comparison(), GameTag::Other, RegionTag::EuropeWest).unwrap();
+        let y = Session::now(
+            sessions[1].comparison().unwrap(),
+            GameTag::Other,
+            RegionTag::EuropeWest,
+        )
+        .unwrap();
+        assert!(!pair_eligible((0, x), (1, y)));
+        let x = Session::now(
+            sample_comparison(),
+            GameTag::CounterStrike2,
+            RegionTag::Private,
+        )
+        .unwrap();
+        let y = Session::now(
+            sessions[1].comparison().unwrap(),
+            GameTag::CounterStrike2,
+            RegionTag::Private,
+        )
+        .unwrap();
+        assert!(!pair_eligible((0, x), (1, y)));
+        let mut pair = PairedReview {
+            first: Some(a),
+            second: Some(b),
+        };
+        pair.revalidate(&[b]);
+        assert!(pair.first.is_none() && pair.second.is_none());
+        pair.first = Some(a);
+        pair.second = Some(b);
+        pair.revalidate(&[(0, sessions[1]), b]);
+        assert!(
+            pair.first.is_none() && pair.second.is_none(),
+            "changed exact indexed record invalidates review"
+        );
+    }
+
+    #[test]
+    fn shared_pair_chart_uses_exact_bars_without_cross_run_verdict() {
+        let sessions = paired_fixture();
+        let a = (0, sessions[0]);
+        let b = (1, sessions[1]);
+        let first = a.1.comparison().unwrap();
+        let second = b.1.comparison().unwrap();
+        for width in [320.0, 390.0] {
+            let ctx = egui::Context::default();
+            let frame = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 1500.0),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default()
+                        .show(ctx, |ui| pair_charts(ui, a, first, b, second));
+                },
+            );
+            for label in [
+                "Shared chart scale · 0–170 ms",
+                "RUN A · #1",
+                "RUN B · #2",
+                "This run: Lower in sample",
+                "This run: Connection problem",
+                "Median 80.0 ms",
+                "P95 120 ms",
+                "Median 65.0 ms",
+                "P95 170 ms",
+                "Direct before · 10 readings",
+                "Tunnel · 10 readings",
+                "Direct after · 10 readings",
+            ] {
+                assert!(
+                    find_text(&frame, label).is_some(),
+                    "missing {label} at {width}"
+                );
+            }
+            let bars: Vec<_> = frame
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Rect(r)
+                        if r.rect.height() == 6.0 && (r.fill == MINT || r.fill == MUTED) =>
+                    {
+                        Some(r.rect.width())
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(bars.len(), 12);
+            assert!((bars[0] / bars[11] - 80.0 / 170.0).abs() < 0.001);
+            assert!((bars[8] / bars[11] - 65.0 / 170.0).abs() < 0.001);
+            assert!(!frame
+                .platform_output
+                .commands
+                .iter()
+                .any(|command| matches!(command, egui::OutputCommand::CopyText(_))));
+        }
+    }
+
+    #[test]
+    fn actual_compact_pair_controls_require_two_explicit_clicks_and_clear_without_side_effects() {
+        let sessions = paired_fixture();
+        let visible: Vec<_> = sessions.iter().copied().enumerate().collect();
+        for size in [egui::vec2(320.0, 430.0), egui::vec2(390.0, 560.0)] {
+            let ctx = egui::Context::default();
+            ctx.style_mut(|style| style.animation_time = 0.0);
+            let mut review = PairedReview::default();
+            let draw = |review: &mut PairedReview, events| {
+                ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            egui::ScrollArea::vertical().show(ui, |ui| review.render(ui, &visible));
+                        });
+                    },
+                )
+            };
+            let click = |review: &mut PairedReview, frame: &egui::FullOutput, label: &str| {
+                let pos = find_text(frame, label).unwrap_or_else(|| panic!("Missing {label}"));
+                assert!(
+                    pos.x > 0.0 && pos.x < size.x && pos.y > 0.0 && pos.y < size.y,
+                    "{label} {pos:?}"
+                );
+                for pressed in [true, false] {
+                    let _ = draw(
+                        review,
+                        vec![
+                            egui::Event::PointerMoved(pos),
+                            egui::Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ],
+                    );
+                }
+                draw(review, vec![])
+            };
+            let _ = draw(&mut review, vec![]);
+            let frame = draw(&mut review, vec![]);
+            let frame = click(&mut review, &frame, "Review two saved runs");
+            assert!(review.first.is_none());
+            let label_a = format!("A #1 · {}", sessions[0].date().unwrap());
+            let label_b = format!("B #2 · {}", sessions[1].date().unwrap());
+            assert!(
+                find_text(&frame, &format!("A #3 · {}", sessions[2].date().unwrap())).is_none()
+            );
+            let frame = click(&mut review, &frame, &label_a);
+            assert_eq!(review.first, Some((0, sessions[0])));
+            assert!(review.second.is_none());
+            assert!(find_text(&frame, "Shared chart scale · 0–170 ms").is_none());
+            let frame = click(&mut review, &frame, &label_b);
+            assert_eq!(review.second, Some((1, sessions[1])));
+            assert!(find_text(&frame, "Shared chart scale · 0–170 ms").is_some());
+            assert!(!frame
+                .platform_output
+                .commands
+                .iter()
+                .any(|command| matches!(command, egui::OutputCommand::CopyText(_))));
+            let _ = click(&mut review, &frame, "Clear paired review");
+            assert!(review.first.is_none() && review.second.is_none());
+            assert_eq!(
+                visible,
+                sessions.iter().copied().enumerate().collect::<Vec<_>>()
+            );
+        }
+    }
+
+    #[test]
+    fn paired_selection_invalidates_on_actual_refresh_filter_save_and_delete() {
+        let root = std::env::temp_dir().join(format!(
+            "routerune-paired-review-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+        let store = Journal::from_data_root(root).unwrap();
+        let fixtures = paired_fixture();
+        store.save(fixtures[0]).unwrap();
+        let saved = store.save(fixtures[1]).unwrap();
+        let mut model = JournalUi {
+            test_store: Some(store.clone()),
+            sessions: saved.clone(),
+            loaded: true,
+            ..Default::default()
+        };
+        let set_pair = |model: &mut JournalUi, offset: usize| {
+            model.paired_review.first = Some((offset, model.sessions[offset]));
+            model.paired_review.second = Some((offset + 1, model.sessions[offset + 1]));
+            assert!(pair_eligible(
+                model.paired_review.first.unwrap(),
+                model.paired_review.second.unwrap()
+            ));
+        };
+        set_pair(&mut model, 0);
+        let c = sample_comparison();
+        let ctx = egui::Context::default();
+        let mut time = 0.1;
+        let _ = draw(&ctx, &mut model, c, 0.0, vec![]);
+        let frame = draw(&ctx, &mut model, c, time, vec![]);
+        let frame = click(
+            &ctx,
+            &mut model,
+            c,
+            &frame,
+            "Saved local comparisons",
+            &mut time,
+        );
+        let frame = click(
+            &ctx,
+            &mut model,
+            c,
+            &frame,
+            "Refresh saved history",
+            &mut time,
+        );
+        assert!(model.paired_review.first.is_none());
+        assert_eq!(store.load().unwrap(), saved);
+        set_pair(&mut model, 0);
+        let frame = click(&ctx, &mut model, c, &frame, "All games", &mut time);
+        let frame = click(&ctx, &mut model, c, &frame, "Counter-Strike 2", &mut time);
+        assert!(
+            model.paired_review.first.is_none(),
+            "filter change even if pair still visible"
+        );
+        assert_eq!(store.load().unwrap(), saved);
+        set_pair(&mut model, 0);
+        let _ = click(&ctx, &mut model, c, &frame, "Save locally", &mut time);
+        assert!(model.paired_review.first.is_none());
+        assert_eq!(store.load().unwrap()[1..], saved);
+        set_pair(&mut model, 1);
+        model.review_entry_deletion(0);
+        model.confirm_entry_deletion();
+        assert!(model.paired_review.first.is_none() && model.paired_review.second.is_none());
+        assert_eq!(
+            store.load().unwrap(),
+            saved,
+            "unrelated mutation retains both saved runs"
+        );
+    }
+
     #[test]
     fn actual_journal_filters_match_coarse_tags_and_preserve_stored_sessions() {
         let c = sample_comparison();
