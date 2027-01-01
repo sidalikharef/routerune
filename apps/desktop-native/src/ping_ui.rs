@@ -2,6 +2,7 @@ use crate::{
     comparison_csv_ui::CsvImportUi,
     guided_capture_ui::GuidedUi,
     latency_journal_ui::{session_chart, JournalUi},
+    observation_chart_ui::observation_chart,
     CARD, MINT, MUTED, PAPER, WARN,
 };
 use eframe::egui::{self, RichText};
@@ -245,6 +246,11 @@ impl PingUi {
                             metric(ui, "Tunnel", c.tunnel);
                             metric(ui, "Direct after", c.direct_after);
                             ui.collapsing("Three-round chart", |ui| session_chart(ui, c));
+                            observation_chart(
+                                ui,
+                                [&self.before, &self.tunnel, &self.after],
+                                self.comparable,
+                            );
                             // Do not advertise an apparent gain when the underlying
                             // comparison is unstable or a disconnect was reported.
                             if matches!(
@@ -349,10 +355,12 @@ mod tests {
         let text = painted(&mut ui);
         assert!(!text.contains("Save locally"));
         assert!(!text.contains("Copy redacted report"));
+        assert!(!text.contains("Current observation sequence"));
         ui.comparable = true;
         let text = painted(&mut ui);
         assert!(text.contains("Save locally"), "{text}");
         assert!(text.contains("Copy redacted report"), "{text}");
+        assert!(text.contains("Current observation sequence"), "{text}");
         assert!(text.contains("Not specified"));
         ui.disconnected = true;
         let text = painted(&mut ui);
