@@ -1,6 +1,7 @@
 pub mod build_identity;
 pub mod comparison_csv;
 pub mod connection_diagnostics;
+pub mod display_preference;
 mod dry_run_plan;
 pub use dry_run_plan::{parse_plan, Plan, PlanStep};
 pub mod latency_journal;
