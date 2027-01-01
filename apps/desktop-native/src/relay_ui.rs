@@ -169,12 +169,15 @@ impl RelayUi {
             "Authorization removed for this game only. No system profile or route changed.".into();
         true
     }
-    fn recompute_at(&mut self, now: u64) {
+    pub(crate) fn support_assessment_at(&self, now: u64) -> Option<Assessment> {
         let game = self.game();
-        self.assessment = match (&self.round, self.directories.get(&game)) {
+        match (&self.round, self.directories.get(&game)) {
             (Some(round), Some(dir)) => Some(round.assess(dir, now, self.region)),
             _ => None,
-        };
+        }
+    }
+    fn recompute_at(&mut self, now: u64) {
+        self.assessment = self.support_assessment_at(now);
     }
     fn copy_redacted_evidence_at(&mut self, ui: &egui::Ui, now: u64) {
         // Re-evaluate at the explicit copy action, not from a stale frame.
@@ -984,5 +987,140 @@ mod tests {
         assert!(model.choice == Choice::Relay("relay-a".into()) && model.config_confirmed);
         assert_eq!(helper, "qa");
         assert_eq!(config, "fixture.conf");
+    }
+    #[test]
+    fn support_snapshot_click_rechecks_expired_evidence_without_mutating_plan() {
+        use crate::{support_snapshot_ui::SupportUi, tunnel_ui::TunnelUi};
+        use std::time::Instant;
+        let ctx = egui::Context::default();
+        let mut model = fixture();
+        model.choice = Choice::Relay("relay-a".into());
+        model.config_confirmed = true;
+        let pin = SessionPin {
+            game: "cs2".into(),
+            region: None,
+            relay: Some("relay-a".into()),
+            helper_id: "qa".into(),
+            profile_path: "fixture.conf".into(),
+        };
+        model.session.pin(pin.clone()).unwrap();
+        model.recompute_at(1300);
+        let tunnel = TunnelUi::default();
+        let mut support = SupportUi::default();
+        let now = Instant::now();
+        let mut time = 0.0;
+        let mut draw = |support: &mut SupportUi, unix: u64, events| {
+            time += 0.3;
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(390.0, 560.0),
+                    )),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |c| {
+                    egui::CentralPanel::default().show(c, |ui| {
+                        support.render_with_clock(ui, &tunnel, &model, || now, || unix)
+                    });
+                },
+            )
+        };
+        let mut click = |support: &mut SupportUi, f: &egui::FullOutput, label: &str, at: u64| {
+            let pos = find_text(f, label).expect("rendered support control");
+            let event = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let _ = draw(
+                support,
+                1300,
+                vec![egui::Event::PointerMoved(pos), event(true)],
+            );
+            let released = draw(support, at, vec![event(false)]);
+            (draw(support, at, vec![]), released)
+        };
+        // Use a separate context frame for initial layout prior to interaction.
+        let init = |support: &mut SupportUi| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(390.0, 560.0),
+                    )),
+                    ..Default::default()
+                },
+                |c| {
+                    egui::CentralPanel::default().show(c, |ui| {
+                        support.render_with_clock(ui, &tunnel, &model, || now, || 1300)
+                    });
+                },
+            )
+        };
+        let _ = init(&mut support);
+        let f = init(&mut support);
+        let (f, _) = click(&mut support, &f, "Local support snapshot", 1300);
+        let (f, released) = click(&mut support, &f, "Copy support snapshot", 1300);
+        let extract = |output: egui::FullOutput| {
+            output
+                .platform_output
+                .commands
+                .into_iter()
+                .find_map(|cmd| match cmd {
+                    egui::OutputCommand::CopyText(text) => Some(text),
+                    _ => None,
+                })
+                .expect("actual copy output")
+        };
+        let default: serde_json::Value = serde_json::from_str(&extract(released)).unwrap();
+        assert!(default.get("build").is_some() && default.get("connection").is_some());
+        assert!(default.get("route_evidence").is_none());
+        let (f, _) = click(&mut support, &f, "Build identity", 1300);
+        let (f, _) = click(&mut support, &f, "Connection readiness & activity", 1300);
+        let (f, disabled) = click(&mut support, &f, "Copy support snapshot", 1300);
+        assert!(disabled
+            .platform_output
+            .commands
+            .iter()
+            .all(|cmd| !matches!(cmd, egui::OutputCommand::CopyText(_))));
+        let (f, _) = click(
+            &mut support,
+            &f,
+            "Anonymous route evidence (optional)",
+            1300,
+        );
+        let (_, released) = click(&mut support, &f, "Copy support snapshot", 1301);
+        let raw = extract(released);
+        let json: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert!(json.get("build").is_none() && json.get("connection").is_none());
+        assert_eq!(
+            json["route_evidence"]["report"]["decision"]["recommendation"],
+            "direct"
+        );
+        assert_eq!(
+            json["route_evidence"]["report"]["baseline"]["supplied_sample_age"]["status"],
+            "expired"
+        );
+        for private in [
+            "relay-a",
+            "profile-a",
+            "198.51.100.7",
+            "10.1.2.3",
+            "fixture.conf",
+            "cs2",
+            "operator",
+        ] {
+            assert!(!raw.contains(private), "leaked private metadata {private}");
+        }
+        assert_eq!(model.session.active(), Some(&pin));
+        assert!(model.choice == Choice::Relay("relay-a".into()) && model.config_confirmed);
+        assert!(matches!(
+            model.assessment.as_ref().unwrap().decision.selection,
+            Selection::Relay(_)
+        ));
     }
 }
