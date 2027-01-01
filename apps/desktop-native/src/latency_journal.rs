@@ -13,6 +13,9 @@ use std::{
 pub const MAX_SESSIONS: usize = 30;
 const MAX_BYTES: u64 = 32 * 1024;
 const VERSION: u32 = 1;
+const PORTABLE_KIND: &str = "routerune_portable_latency_journal";
+const PORTABLE_VERSION: u32 = 1;
+pub const PORTABLE_MAX_BYTES: usize = MAX_BYTES as usize;
 const APP_DIR: &str = "cc.sidalikharef.RouteRune";
 const FILE: &str = "latency-journal-v1.json";
 const LOCK: &str = ".latency-journal-v1.lock";
@@ -180,6 +183,14 @@ impl Session {
             clock % 3600 / 60
         ))
     }
+    fn portable_minute(self) -> Self {
+        // Existing journal retains its original local timestamp; only the
+        // portable copy and its dedupe identity use UTC minute precision.
+        Self {
+            timestamp_utc: self.timestamp_utc - self.timestamp_utc % 60,
+            ..self
+        }
+    }
     pub fn summary(&self) -> Result<String, String> {
         self.validate()?;
         let c = self.comparison()?;
@@ -218,6 +229,86 @@ pub fn redacted_report(sessions: &[Session]) -> Result<String, String> {
     Ok(report)
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PortableDocument {
+    kind: String,
+    version: u32,
+    sessions: Vec<Session>,
+}
+
+/// Only validated saved aggregates and optional coarse tags are copied. This
+/// schema is separate from the on-device file and rounds timestamps to minutes.
+pub fn portable_json(sessions: &[Session]) -> Result<String, String> {
+    if sessions.is_empty() || sessions.len() > MAX_SESSIONS {
+        return Err("Select one or more valid saved comparisons.".into());
+    }
+    for session in sessions {
+        session.validate()?;
+    }
+    let text = serde_json::to_string_pretty(&PortableDocument {
+        kind: PORTABLE_KIND.into(),
+        version: PORTABLE_VERSION,
+        sessions: sessions
+            .iter()
+            .copied()
+            .map(Session::portable_minute)
+            .collect(),
+    })
+    .map_err(|_| "Cannot encode portable comparisons.")?;
+    if text.len() > PORTABLE_MAX_BYTES {
+        return Err("Portable comparisons exceed the size limit.".into());
+    }
+    Ok(text)
+}
+
+/// Reviewed append-only proposal. No write or authorization until the caller
+/// explicitly requests merge; the exact existing snapshot must still match.
+pub struct PortableReview {
+    existing: Vec<Session>,
+    additions: Vec<Session>,
+    skipped: usize,
+}
+impl PortableReview {
+    pub fn additions(&self) -> &[Session] {
+        &self.additions
+    }
+    pub fn existing_count(&self) -> usize {
+        self.existing.len()
+    }
+    pub fn new_count(&self) -> usize {
+        self.additions.len()
+    }
+    pub fn skipped_count(&self) -> usize {
+        self.skipped
+    }
+    pub fn total_after(&self) -> usize {
+        self.existing.len() + self.additions.len()
+    }
+}
+fn parse_portable(text: &str) -> Result<Vec<Session>, String> {
+    if text.len() > PORTABLE_MAX_BYTES {
+        return Err("Portable comparisons exceed 32 KiB. Existing data was not changed.".into());
+    }
+    let doc: PortableDocument = serde_json::from_str(text)
+        .map_err(|_| "Invalid portable comparison format. Existing data was not changed.")?;
+    if doc.kind != PORTABLE_KIND
+        || doc.version != PORTABLE_VERSION
+        || doc.sessions.is_empty()
+        || doc.sessions.len() > MAX_SESSIONS
+    {
+        return Err(
+            "Unsupported or oversized portable comparisons. Existing data was not changed.".into(),
+        );
+    }
+    for session in &doc.sessions {
+        session.validate()?;
+        if session.timestamp_utc % 60 != 0 {
+            return Err("Portable timestamps must use UTC minute precision.".into());
+        }
+    }
+    Ok(doc.sessions)
+}
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Document {
@@ -332,6 +423,64 @@ impl Journal {
         let document: Document = serde_json::from_slice(&bytes)
             .map_err(|_| "Invalid journal format. Existing data was not changed.")?;
         document.checked()
+    }
+    /// Read-only staged review. Canonical duplicate identity is exact validated
+    /// aggregate + optional tags + connection flag + UTC minute. Existing
+    /// record values and original timestamp precision are retained; a
+    /// duplicate-only merge performs no write.
+    pub fn review_portable(&self, text: &str) -> Result<PortableReview, String> {
+        let incoming = parse_portable(text)?;
+        let existing = self.load()?;
+        let mut known: Vec<_> = existing
+            .iter()
+            .copied()
+            .map(Session::portable_minute)
+            .collect();
+        let mut additions = Vec::new();
+        let mut skipped = 0;
+        for session in incoming {
+            if known.contains(&session) {
+                skipped += 1;
+            } else {
+                known.push(session);
+                additions.push(session);
+            }
+        }
+        if existing.len() + additions.len() > MAX_SESSIONS {
+            return Err("Not enough journal capacity for this entire import. Existing data was not changed.".into());
+        }
+        Ok(PortableReview {
+            existing,
+            additions,
+            skipped,
+        })
+    }
+
+    /// Explicit merge rechecks the exact reviewed local state under the
+    /// existing private journal lock; append only and commit via atomic writer.
+    pub fn merge_portable(&self, review: &PortableReview) -> Result<Vec<Session>, String> {
+        if review.additions.is_empty() {
+            // Duplicate-only review performs no write or directory creation.
+            let current = self.load()?;
+            if current != review.existing {
+                return Err("Local journal changed; review the portable comparisons again.".into());
+            }
+            return Ok(current);
+        }
+        if !self.check_dir(true)? {
+            return Err("Cannot prepare local journal.".into());
+        }
+        let _lock = Lock::acquire(self.dir().join(LOCK))?;
+        let mut current = self.load()?;
+        if current != review.existing {
+            return Err("Local journal changed; review the portable comparisons again.".into());
+        }
+        if current.len() + review.additions.len() > MAX_SESSIONS {
+            return Err("Not enough journal capacity for this entire import. Existing data was not changed.".into());
+        }
+        current.extend(review.additions.iter().copied());
+        self.write(&current)?;
+        Ok(current)
     }
     /// Explicit Save, serialized across instances and committed as a single
     /// atomic replacement. A corrupted journal is never silently overwritten.
@@ -575,6 +724,140 @@ mod tests {
         assert_eq!(fs::read(journal.path()).unwrap(), bytes);
         drop(lock);
         journal.clear().unwrap();
+    }
+
+    #[test]
+    fn portable_rounds_time_only_and_rejects_unrecognized_or_invalid_data() {
+        let mut original = session(70, 60, 72, false);
+        original.timestamp_utc += 37;
+        original.game = GameTag::CounterStrike2;
+        let text = portable_json(&[original]).unwrap();
+        assert!(!text.contains("1704067237"));
+        assert!(text.contains("1704067200"));
+        let item = parse_portable(&text).unwrap()[0];
+        assert_eq!(item, original.portable_minute());
+        assert_eq!(item.comparison().unwrap(), original.comparison().unwrap());
+        assert_eq!(original.timestamp_utc, 1_704_067_237);
+        let doc: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(doc["kind"], PORTABLE_KIND);
+        assert_eq!(doc["version"], PORTABLE_VERSION);
+        let fields = doc["sessions"][0].as_object().unwrap();
+        assert_eq!(fields.len(), 7);
+        for field in [
+            "timestamp_utc",
+            "game",
+            "region",
+            "direct_before",
+            "tunnel",
+            "direct_after",
+            "connection_problem",
+        ] {
+            assert!(fields.contains_key(field));
+        }
+        for (field, raw) in [
+            ("timestamp_utc", serde_json::json!(1_704_067_237)),
+            ("game", serde_json::json!("unrecognized-private-game")),
+            ("profile", serde_json::json!("private-file-identifier")),
+            ("verdict", serde_json::json!("fake-improvement")),
+        ] {
+            let mut bad = doc.clone();
+            bad["sessions"][0][field] = raw;
+            assert!(parse_portable(&bad.to_string()).is_err());
+        }
+        let mut bad = doc.clone();
+        bad["sessions"][0]["tunnel"]["p95_ms"] = serde_json::json!(1);
+        assert!(parse_portable(&bad.to_string()).is_err());
+        let mut bad = doc.clone();
+        bad["sessions"][0]["tunnel"]["count"] = serde_json::json!(11);
+        assert!(parse_portable(&bad.to_string()).is_err());
+        let mut bad = doc.clone();
+        bad["version"] = serde_json::json!(999);
+        assert!(parse_portable(&bad.to_string()).is_err());
+        assert!(parse_portable(&"x".repeat(PORTABLE_MAX_BYTES + 1)).is_err());
+        assert!(portable_json(&[original; 31]).is_err());
+        assert!(portable_json(&[]).is_err());
+        let temp = Temp::new();
+        let journal = temp.journal();
+        assert!(journal.review_portable("private-malformed-json").is_err());
+        assert!(!journal.dir().exists());
+    }
+    #[test]
+    fn reviewed_portable_merge_is_append_only_deduplicated_and_idempotent() {
+        let temp = Temp::new();
+        let journal = temp.journal();
+        let mut first = session(70, 60, 70, false);
+        first.timestamp_utc += 37;
+        journal.save(first).unwrap();
+        let before = fs::read(journal.path()).unwrap();
+        let new = session(80, 59, 80, true);
+        let text = portable_json(&[first, new, new]).unwrap();
+        let review = journal.review_portable(&text).unwrap();
+        assert_eq!(review.existing_count(), 1);
+        assert_eq!(review.new_count(), 1);
+        assert_eq!(review.skipped_count(), 2);
+        assert_eq!(review.total_after(), 2);
+        assert_eq!(review.additions(), &[new.portable_minute()]);
+        assert_eq!(fs::read(journal.path()).unwrap(), before);
+        assert_eq!(
+            journal.merge_portable(&review).unwrap(),
+            vec![first, new.portable_minute()]
+        );
+        let merged = fs::read(journal.path()).unwrap();
+        let duplicate_review = journal.review_portable(&text).unwrap();
+        assert_eq!(duplicate_review.new_count(), 0);
+        assert_eq!(duplicate_review.skipped_count(), 3);
+        assert_eq!(
+            journal.merge_portable(&duplicate_review).unwrap(),
+            vec![first, new.portable_minute()]
+        );
+        assert_eq!(fs::read(journal.path()).unwrap(), merged);
+        assert_eq!(
+            journal.load().unwrap()[1].comparison().unwrap().verdict,
+            Verdict::ConnectionProblem
+        );
+    }
+    #[test]
+    fn portable_merge_fails_closed_on_stale_review_lock_corruption_and_capacity() {
+        let temp = Temp::new();
+        let journal = temp.journal();
+        let old = session(70, 60, 70, false);
+        let another = session(71, 61, 71, false);
+        let imported = session(90, 60, 90, false);
+        let second_imported = session(91, 60, 91, false);
+        journal.save(old).unwrap();
+        let text = portable_json(&[imported]).unwrap();
+        let review = journal.review_portable(&text).unwrap();
+        let before = fs::read(journal.path()).unwrap();
+        let lock = Lock::acquire(journal.dir().join(LOCK)).unwrap();
+        assert!(journal.merge_portable(&review).is_err());
+        assert_eq!(fs::read(journal.path()).unwrap(), before);
+        drop(lock);
+        journal.save(another).unwrap();
+        let changed = fs::read(journal.path()).unwrap();
+        assert!(journal.merge_portable(&review).is_err());
+        assert_eq!(fs::read(journal.path()).unwrap(), changed);
+        let review = journal.review_portable(&text).unwrap();
+        fs::write(journal.path(), b"malformed local journal").unwrap();
+        assert!(journal.merge_portable(&review).is_err());
+        assert_eq!(
+            fs::read(journal.path()).unwrap(),
+            b"malformed local journal"
+        );
+
+        let other_temp = Temp::new();
+        let full = other_temp.journal();
+        for _ in 0..29 {
+            full.save(old).unwrap();
+        }
+        let before = fs::read(full.path()).unwrap();
+        assert!(full
+            .review_portable(&portable_json(&[imported, second_imported]).unwrap())
+            .is_err());
+        assert_eq!(fs::read(full.path()).unwrap(), before);
+        let review = full.review_portable(&text).unwrap();
+        assert_eq!(review.total_after(), 30);
+        full.merge_portable(&review).unwrap();
+        assert_eq!(full.load().unwrap().len(), 30);
     }
 
     #[test]

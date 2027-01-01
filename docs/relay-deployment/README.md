@@ -85,6 +85,23 @@ Share only peer-public.key with the relay operator. Each client gets a
 different key/address. Generate the server key separately on the VPS with
 the same restricted pattern; never reuse client keys.
 
+Before rendering anything, run the offline redacted plan check:
+
+    python3 -B infra/relay/render_plan.py /your/private/plan.json --format check
+
+It validates the same metadata and limits as the existing renderers, rejects
+duplicate JSON fields, excessively nested JSON, non-standard numeric values,
+non-UTF-8 data and files over 64 KiB, and prints a versioned summary of counts (invited peers, declared
+and unique exact IPv4 destination/port tuples, additional /32 routes and
+TCP/UDP counts), probe-only versus scoped-forwarding intent, and checks still
+outstanding. No configuration, addresses, keys, filenames or raw input are
+printed by check mode or rejection diagnostics. This is syntax and policy
+validation only: it does not prove permissions, host availability, key
+ownership, firewall compatibility, connectivity or performance. It makes
+no host, filesystem-write, firewall, routing or network changes. The
+original wg/nft/routes outputs for valid plans remain unchanged; those
+explicit render formats are private operator artifacts, not redacted reports.
+
 From the repository:
 
     umask 077
