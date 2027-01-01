@@ -292,7 +292,7 @@ fn chart_scale(c: Comparison) -> u32 {
         .max(c.direct_after.p95_ms)
         .max(1)
 }
-fn session_chart(ui: &mut egui::Ui, c: Comparison) {
+pub(crate) fn session_chart(ui: &mut egui::Ui, c: Comparison) {
     let max = chart_scale(c);
     ui.label(
         RichText::new(format!("Latency · 0–{max} ms (this session only)"))
