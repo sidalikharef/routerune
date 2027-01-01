@@ -124,6 +124,10 @@ impl Plan {
     pub(crate) fn matches_id(&self, id: &str) -> bool {
         self.id == id
     }
+    /// Check the in-flight UI request without exposing the local identifier.
+    pub fn matches_selection(&self, action: Action, id: &str) -> bool {
+        self.action == action && self.matches_id(id)
+    }
     pub fn redacted_json(&self) -> Result<String, &'static str> {
         #[derive(Serialize)]
         struct Report<'a> {

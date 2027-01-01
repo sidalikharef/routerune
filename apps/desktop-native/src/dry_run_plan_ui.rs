@@ -2,7 +2,7 @@ use crate::{CARD, MINT, MUTED, WARN};
 use eframe::egui::{self, RichText};
 use routerune_desktop_native::{Action, Plan};
 
-pub(crate) fn render(ui: &mut egui::Ui, plan: &Plan) {
+pub(crate) fn render(ui: &mut egui::Ui, plan: &Plan) -> bool {
     egui::Frame::new().fill(CARD).corner_radius(10).inner_margin(10).show(ui, |ui| {
         ui.label(RichText::new("DRY RUN ONLY").strong().color(MINT));
         let action = match plan.action() {
@@ -20,13 +20,10 @@ pub(crate) fn render(ui: &mut egui::Ui, plan: &Plan) {
             }
             ui.label(RichText::new("These are ordered intentions, not observed actions or executable instructions.").small().color(MUTED));
         });
-        if ui.button("Copy redacted dry-run plan").clicked() {
-            if let Ok(json) = plan.redacted_json() {
-                ui.ctx().copy_text(json);
-            }
-        }
+        let copy = ui.button("Copy redacted dry-run plan").clicked();
         ui.label(RichText::new("Copy excludes local IDs, interface names, addresses and configuration values. Nothing is sent.").small().color(MUTED));
-    });
+        copy
+    }).inner
 }
 
 #[cfg(test)]
@@ -93,7 +90,11 @@ mod tests {
                             ..Default::default()
                         },
                         |c| {
-                            egui::CentralPanel::default().show(c, |ui| render(ui, &plan));
+                            egui::CentralPanel::default().show(c, |ui| {
+                                if render(ui, &plan) {
+                                    c.copy_text(plan.redacted_json().unwrap());
+                                }
+                            });
                         },
                     )
                 };
