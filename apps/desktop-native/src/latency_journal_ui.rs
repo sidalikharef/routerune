@@ -27,6 +27,21 @@ pub struct JournalUi {
     test_store: Option<Journal>,
 }
 impl JournalUi {
+    #[cfg(test)]
+    pub(crate) fn fixture_mark_saved(&mut self) {
+        self.saved_current = true;
+    }
+    pub(crate) fn current_saved(&self) -> bool {
+        self.saved_current
+    }
+    pub(crate) fn has_pending_paste(&self) -> bool {
+        !self.portable_text.trim().is_empty()
+    }
+    pub(crate) fn discard_pending_paste(&mut self) {
+        self.portable_text.clear();
+        self.invalidate_portable_review();
+        self.portable_notice.clear();
+    }
     pub fn changed(&mut self) {
         self.saved_current = false;
     }
@@ -593,7 +608,15 @@ mod tests {
         let frame = draw(&ctx, &mut ui, c, time, vec![]);
         assert!(find_text(&frame, "Save locally").is_some());
         assert!(store.load().unwrap().is_empty(), "rendering must not save");
+        assert!(!ui.current_saved());
         let frame = click(&ctx, &mut ui, c, &frame, "Save locally", &mut time);
+        assert!(ui.current_saved());
+        assert!(!ui.has_pending_paste());
+        ui.portable_text = "partial unsaved portable paste".into();
+        assert!(ui.has_pending_paste());
+        ui.discard_pending_paste();
+        assert!(!ui.has_pending_paste());
+        assert_eq!(store.load().unwrap().len(), 1);
         assert_eq!(store.load().unwrap().len(), 1);
         assert!(
             find_text(&frame, "Saved locally").is_some(),

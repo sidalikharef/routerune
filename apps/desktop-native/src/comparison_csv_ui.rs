@@ -12,6 +12,13 @@ pub(crate) struct CsvImportUi {
 }
 
 impl CsvImportUi {
+    pub(crate) fn has_pending_paste(&self) -> bool {
+        !self.raw.trim().is_empty()
+    }
+    pub(crate) fn discard_paste(&mut self) {
+        self.raw.clear();
+        self.invalidate_review();
+    }
     pub fn invalidate_replace(&mut self) {
         self.replace = false;
     }
@@ -225,5 +232,14 @@ mod tests {
         let (_, result, _) = h.click(&f, "Review spreadsheet CSV");
         assert!(result.is_none() && h.model.reviewed.is_none());
         assert_eq!(h.model.notice, "CSV exceeds the 2 KiB limit.");
+    }
+    #[test]
+    fn pending_paste_counts_even_if_invalid_and_explicit_discard_removes_only_draft() {
+        let mut ui = CsvImportUi::default();
+        assert!(!ui.has_pending_paste());
+        ui.raw = "invalid partial CSV".into();
+        assert!(ui.has_pending_paste());
+        ui.discard_paste();
+        assert!(!ui.has_pending_paste() && ui.reviewed.is_none());
     }
 }
