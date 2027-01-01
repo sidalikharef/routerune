@@ -1,7 +1,10 @@
 use crate::{MINT, MUTED, PAPER, WARN};
 use eframe::egui::{self, RichText};
 use routerune_desktop_native::{
-    latency_journal::{redacted_report, GameTag, Journal, RegionTag, Session, MAX_SESSIONS},
+    latency_journal::{
+        portable_json, redacted_report, GameTag, Journal, PortableReview, RegionTag, Session,
+        MAX_SESSIONS, PORTABLE_MAX_BYTES,
+    },
     ping_compare::{Comparison, Stats, Verdict},
 };
 
@@ -16,6 +19,10 @@ pub struct JournalUi {
     confirm_clear: bool,
     filter_game: Option<GameTag>,
     filter_region: Option<RegionTag>,
+    portable_text: String,
+    portable_review: Option<PortableReview>,
+    portable_confirmed: bool,
+    portable_notice: String,
     #[cfg(test)]
     test_store: Option<Journal>,
 }
@@ -95,12 +102,14 @@ impl JournalUi {
                         self.loaded = true;
                         self.saved_current = true;
                         self.confirm_clear = false;
+                        self.invalidate_portable_review();
                         self.notice = "Comparison saved on this device.".into();
                     }
                     Err(e) => {
                         self.loaded = false;
                         self.sessions.clear();
                         self.confirm_clear = false;
+                        self.invalidate_portable_review();
                         self.notice = e;
                     }
                 }
@@ -113,6 +122,93 @@ impl JournalUi {
                     Ok(()) => "Redacted report copied to your clipboard.".into(),
                     Err(e) => e,
                 };
+            }
+        });
+    }
+
+    fn invalidate_portable_review(&mut self) {
+        if self.portable_review.take().is_some() {
+            self.portable_notice = "Review cleared; review the portable comparisons again.".into();
+        }
+        self.portable_confirmed = false;
+    }
+    fn portable(&mut self, ui: &mut egui::Ui) {
+        ui.collapsing("Portable journal backup / restore", |ui| {
+            ui.label(RichText::new("Copy validated aggregates and optional coarse tags with UTC minute timestamps; paste them on another device to review an append-only restore. No raw readings, game text, addresses or profile identifiers are included.").small().color(MUTED));
+            if ui.button("Copy portable journal JSON").clicked() {
+                self.portable_notice = match self.store().and_then(|journal| journal.load()).and_then(|sessions| portable_json(&sessions)) {
+                    Ok(text) => {
+                        ui.ctx().copy_text(text);
+                        "Portable journal JSON copied to clipboard.".into()
+                    }
+                    Err(error) => error,
+                };
+            }
+            ui.label("Paste portable journal JSON");
+            let changed = egui::ScrollArea::vertical().id_salt("portable-json-paste")
+                .max_height(110.0).auto_shrink([false, true]).show(ui, |ui| {
+                    ui.add(egui::TextEdit::multiline(&mut self.portable_text)
+                        .desired_rows(3)
+                        .desired_width(ui.available_width())
+                        .char_limit(PORTABLE_MAX_BYTES)
+                        .hint_text("Paste a copied RouteRune portable journal")).changed()
+                }).inner;
+            if changed {
+                self.invalidate_portable_review();
+                self.portable_notice.clear();
+            }
+            ui.label(RichText::new("Maximum 32 KiB and 30 comparisons. Review does not save anything. Identical minute/aggregate/tag records are skipped.").small().color(MUTED));
+            if ui.add_enabled(!self.portable_text.trim().is_empty(), egui::Button::new("Review portable JSON")).clicked() {
+                self.invalidate_portable_review();
+                match self.store().and_then(|journal| journal.review_portable(&self.portable_text)) {
+                    Ok(review) => {
+                        self.portable_review = Some(review);
+                        self.portable_notice = "Portable comparisons reviewed; no data changed.".into();
+                    }
+                    Err(error) => self.portable_notice = error,
+                }
+            }
+            if let Some(review) = &self.portable_review {
+                ui.label(RichText::new(format!("{} existing · {} new · {} duplicates skipped", review.existing_count(), review.new_count(), review.skipped_count())).strong().color(PAPER));
+                ui.label(format!("{} / {MAX_SESSIONS} comparisons after merge", review.total_after()));
+                if review.new_count() == 0 {
+                    ui.label("All pasted records already exist; nothing to merge.");
+                } else {
+                    ui.label(RichText::new("Imported aggregates are manual observations, not proof of comparable paths or historical performance improvements. No existing records will be removed.").small().color(MUTED));
+                    ui.collapsing("Preview new comparisons", |ui| {
+                        egui::ScrollArea::vertical().id_salt("portable-preview").max_height(180.0).show(ui, |ui| {
+                            for session in review.additions() {
+                                if let Ok(summary) = session.summary() {
+                                    ui.label(RichText::new(summary).small());
+                                    ui.separator();
+                                }
+                            }
+                        });
+                    });
+                    ui.checkbox(&mut self.portable_confirmed, "These are my authorized manual observations; append the new comparisons.");
+                    if ui.add_enabled(self.portable_confirmed, egui::Button::new("Merge portable journal")).clicked() {
+                        let merged = self.store().and_then(|journal| journal.merge_portable(review));
+                        self.invalidate_portable_review();
+                        match merged {
+                            Ok(sessions) => {
+                                self.sessions = sessions;
+                                self.loaded = true;
+                                self.confirm_clear = false;
+                                self.portable_text.clear();
+                                self.portable_notice = "Portable comparisons appended. Existing entries retained.".into();
+                            }
+                            Err(error) => self.portable_notice = error,
+                        }
+                    }
+                }
+            }
+            if !self.portable_text.is_empty() && ui.button("Clear portable paste").clicked() {
+                self.portable_text.clear();
+                self.invalidate_portable_review();
+                self.portable_notice.clear();
+            }
+            if !self.portable_notice.is_empty() {
+                ui.label(RichText::new(&self.portable_notice).small().color(MUTED));
             }
         });
     }
@@ -188,7 +284,9 @@ impl JournalUi {
                         self.notice = e;
                     }
                 }
+                self.invalidate_portable_review();
             }
+            self.portable(ui);
             if self.loaded {
                 ui.label(RichText::new(format!("{} / {MAX_SESSIONS} saved comparisons", self.sessions.len())).strong().color(PAPER));
                 if self.sessions.is_empty() {
@@ -222,6 +320,7 @@ impl JournalUi {
                                     }
                                 };
                                 self.confirm_clear = false;
+                                self.invalidate_portable_review();
                             }
                             if ui.button("Cancel").clicked() {
                                 self.confirm_clear = false;
@@ -231,7 +330,7 @@ impl JournalUi {
                     self.filters(ui);
                     let visible = self.visible_sessions();
                     ui.label(RichText::new(format!("Showing {} of {} saved comparisons", visible.len(), self.sessions.len())).strong().color(PAPER));
-                    ui.label(RichText::new("Most recently saved first. Each chart compares only its own three rounds. Tags do not prove matching conditions across dates; no historical performance trend is inferred.").small().color(MUTED));
+                    ui.label(RichText::new("New local saves first; restored records are appended. Each chart compares only its own three rounds. Tags do not prove matching conditions across dates; no historical performance trend is inferred.").small().color(MUTED));
                     if visible.is_empty() {
                         ui.label("No saved comparisons match these filters.");
                     } else if visible.len() < self.sessions.len() && ui.button("Copy visible redacted reports").clicked() {
@@ -641,5 +740,142 @@ mod tests {
         assert_eq!(ui.filter_region, None);
         assert!(find_text(&frame, "Showing 3 of 3 saved comparisons").is_some());
         assert_eq!(ui.sessions, sessions);
+    }
+    #[test]
+    fn actual_portable_clipboard_paste_review_and_confirmed_merge() {
+        let root = std::env::temp_dir().join(format!(
+            "routerune-native-portable-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+        let store = Journal::from_data_root(root).unwrap();
+        let first =
+            Session::now(sample_comparison(), GameTag::Private, RegionTag::Private).unwrap();
+        let samples = "70 70 70 70 70 70 70 70 70 70";
+        let other = Session::now(
+            compare(samples, samples, samples, true, false).unwrap(),
+            GameTag::CounterStrike2,
+            RegionTag::EuropeWest,
+        )
+        .unwrap();
+        store.save(first).unwrap();
+        let mut model = JournalUi {
+            test_store: Some(store.clone()),
+            ..Default::default()
+        };
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        let draw_portable = |ctx: &egui::Context, model: &mut JournalUi, time: f64, events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(390.0, 1200.0),
+                    )),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| model.portable(ui));
+                },
+            )
+        };
+        let click_portable =
+            |model: &mut JournalUi, frame: &egui::FullOutput, label: &str, time: &mut f64| {
+                let pos = find_text(frame, label)
+                    .unwrap_or_else(|| panic!("Missing rendered portable control: {label}"));
+                let button = |pressed| egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                *time += 0.025;
+                let _ = draw_portable(
+                    &ctx,
+                    model,
+                    *time,
+                    vec![egui::Event::PointerMoved(pos), button(true)],
+                );
+                *time += 0.025;
+                let released = draw_portable(&ctx, model, *time, vec![button(false)]);
+                *time += 0.3;
+                let settled = draw_portable(&ctx, model, *time, vec![]);
+                (settled, released)
+            };
+        let _ = draw_portable(&ctx, &mut model, time, vec![]);
+        time += 0.3;
+        let frame = draw_portable(&ctx, &mut model, time, vec![]);
+        let (frame, _) = click_portable(
+            &mut model,
+            &frame,
+            "Portable journal backup / restore",
+            &mut time,
+        );
+        let (frame, copied) =
+            click_portable(&mut model, &frame, "Copy portable journal JSON", &mut time);
+        let expected = portable_json(&[first]).unwrap();
+        assert!(copied.platform_output.commands.iter().any(
+            |command| matches!(command, egui::OutputCommand::CopyText(text) if text == &expected)
+        ));
+        let pasted = portable_json(&[first, other, other]).unwrap();
+        let _ = click_portable(
+            &mut model,
+            &frame,
+            "Paste a copied RouteRune portable journal",
+            &mut time,
+        );
+        time += 0.3;
+        let frame = draw_portable(
+            &ctx,
+            &mut model,
+            time,
+            vec![egui::Event::Paste(pasted.clone())],
+        );
+        assert_eq!(model.portable_text, pasted);
+        let (frame, _) = click_portable(&mut model, &frame, "Review portable JSON", &mut time);
+        assert!(find_text(&frame, "1 existing · 1 new · 2 duplicates skipped").is_some());
+        assert_eq!(store.load().unwrap(), vec![first]);
+        let (frame, _) = click_portable(&mut model, &frame, "Merge portable journal", &mut time);
+        assert_eq!(store.load().unwrap(), vec![first], "confirmation required");
+        let (frame, _) = click_portable(&mut model, &frame, "Preview new comparisons", &mut time);
+        assert!(find_text(&frame, &other.summary().unwrap()).is_some());
+        let (frame, _) = click_portable(
+            &mut model,
+            &frame,
+            "These are my authorized manual observations; append the new comparisons.",
+            &mut time,
+        );
+        assert!(model.portable_confirmed);
+        let (frame, _) = click_portable(&mut model, &frame, "Merge portable journal", &mut time);
+        assert!(find_text(
+            &frame,
+            "Portable comparisons appended. Existing entries retained."
+        )
+        .is_some());
+        let merged = store.load().unwrap();
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0], first);
+        assert_eq!(merged[1].comparison().unwrap(), other.comparison().unwrap());
+        assert_eq!(merged[1].game, other.game);
+        assert_eq!(merged[1].region, other.region);
+        assert_eq!(merged[1].date(), other.date());
+        assert!(
+            model.portable_text.is_empty()
+                && model.portable_review.is_none()
+                && !model.portable_confirmed
+        );
     }
 }

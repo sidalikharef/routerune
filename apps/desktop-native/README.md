@@ -46,6 +46,28 @@ Open **Saved local comparisons**, load the journal, and use game/region tag filt
 
 Choose **Copy visible redacted reports** to copy the currently filtered set, or the existing **Copy all redacted reports** for the full journal. Resetting filters only resets the view; no additional storage, raw readings, external traffic or automatic exports are introduced.
 
+### Portable local journal backup / restore
+
+Under **Saved local comparisons**, open **Portable journal backup / restore**.
+Choose **Copy portable journal JSON** to copy the validated saved aggregates
+from the local journal. This versioned transport contains only median/p95 and
+sample counts, connection-problem flags, optional coarse tags already chosen
+by the user and UTC timestamps floored to a minute. No raw readings, host or
+profile identifiers, addresses, arbitrary game labels or secrets are included.
+The application does not write a backup file or upload anything automatically.
+
+On another installation, paste the portable JSON and choose **Review portable
+JSON**. Review is read-only and shows the append/skip/capacity counts and new
+aggregate previews. Confirm these are your authorized manual observations
+before choosing **Merge portable journal**. Existing records retain their order,
+timestamp precision and contents; new records append as one atomic private
+journal write using the existing lock. Exact aggregate/tag/connection-flag
+duplicates in the same UTC minute are skipped (including duplicates in the
+pasted set). Malformed, unknown-field, oversized, unsupported, locked, stale
+or over-capacity imports fail closed; existing history remains unchanged.
+The 30-record cap still applies, and no trend or comparable historical
+conditions are inferred from imported records.
+
 ## Build and test
 
 Use Rust stable and Cargo. From this directory:
