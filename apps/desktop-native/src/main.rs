@@ -234,11 +234,10 @@ impl App {
     }
     fn preview_allowed(&self, action: Action) -> bool {
         cfg!(target_os = "linux")
-            && routerune_desktop_native::valid_relay_id(&self.relay_id)
-            && match action {
-                Action::Connect => self.relay_ui.can_preview_connect(),
-                Action::Disconnect => self.relay_ui.can_preview_disconnect(),
-            }
+            && self
+                .relay_ui
+                .plan_readiness(&self.relay_id, &self.config)
+                .allows_preview(action)
     }
     fn preview_selection_matches(&self, request: &PreviewRequest) -> bool {
         !request.invalidated
@@ -452,11 +451,10 @@ impl App {
             ui.label(RichText::new("Game-specific route planning is unavailable on Windows. Personal WireGuard connection is separate.").color(MUTED));
             return;
         }
-        let valid = routerune_desktop_native::valid_relay_id(&self.relay_id);
         ui.horizontal_wrapped(|ui| {
             if ui
                 .add_enabled(
-                    valid && self.relay_ui.can_preview_connect() && !self.preview_busy(),
+                    self.preview_allowed(Action::Connect) && !self.preview_busy(),
                     egui::Button::new("Preview connect"),
                 )
                 .clicked()
@@ -465,7 +463,7 @@ impl App {
             }
             if ui
                 .add_enabled(
-                    valid && self.relay_ui.can_preview_disconnect() && !self.preview_busy(),
+                    self.preview_allowed(Action::Disconnect) && !self.preview_busy(),
                     egui::Button::new("Preview disconnect"),
                 )
                 .clicked()
@@ -1875,7 +1873,7 @@ mod workspace_tests {
             &f,
             "Use this matching local configuration",
         );
-        assert!(app.result.is_none() && !app.relay_ui.can_preview_connect());
+        assert!(app.result.is_none() && !app.preview_allowed(Action::Connect));
         assert!(
             !app.preview_busy(),
             "manual confirmation did not run helper"

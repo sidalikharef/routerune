@@ -2,6 +2,7 @@ use eframe::egui::{self, Color32, RichText};
 use routerune_desktop_native::relay_workspace::{
     self as local, MeasurementRound, ReviewRow, SessionGuard, SessionPin,
 };
+use routerune_desktop_native::Action;
 use routerune_route_directory::{
     Assessment, DecisionReason, Directory, EvidenceRejection, Region, ScoreBreakdown, Selection,
 };
@@ -16,6 +17,44 @@ enum Choice {
     Direct,
     Manual,
     Relay(String),
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PlanReadiness {
+    InvalidGame,
+    UnauthorizedRelay,
+    DirectOnly,
+    InvalidHelperId,
+    ConfigUnreviewed,
+    Ready,
+}
+impl PlanReadiness {
+    pub(crate) fn allows_preview(self, action: Action) -> bool {
+        match action {
+            Action::Connect => self == Self::Ready,
+            // Disconnect is an offline intention preview. It never reads a
+            // profile config and must not require a reviewed connect config.
+            Action::Disconnect => matches!(self, Self::ConfigUnreviewed | Self::Ready),
+        }
+    }
+    fn allows_pin(self) -> bool {
+        matches!(self, Self::DirectOnly | Self::Ready)
+    }
+    fn guidance(self) -> &'static str {
+        match self {
+            Self::InvalidGame => "Choose a valid lowercase game ID.",
+            Self::UnauthorizedRelay => "Select an explicitly authorized relay for this game.",
+            Self::DirectOnly => "Direct plan can be pinned. No helper preview is needed.",
+            Self::InvalidHelperId => "Enter a valid helper ID (1–10 lowercase letters or digits).",
+            Self::ConfigUnreviewed => "Choose and explicitly review the matching local configuration. On Linux, disconnect preview needs only the valid helper ID.",
+            Self::Ready => "Ready to pin this plan. On Linux, request an offline helper preview; contents and connectivity are not verified.",
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PinOutcome {
+    Pinned,
+    ConfigUnavailable,
+    Blocked,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum GamePreset {
@@ -202,11 +241,138 @@ impl RelayUi {
         self.choice = Choice::Manual;
         self.config_confirmed = true;
     }
-    pub fn can_preview_connect(&self) -> bool {
-        self.choice != Choice::Direct && self.config_confirmed
+    pub(crate) fn plan_readiness(&self, helper_id: &str, config: &str) -> PlanReadiness {
+        let game = self.game();
+        if !local::game_id_valid(&game) {
+            return PlanReadiness::InvalidGame;
+        }
+        if let Choice::Relay(id) = &self.choice {
+            if !self
+                .directories
+                .get(&game)
+                .is_some_and(|directory| directory.relays_for(&game).any(|relay| &relay.id == id))
+            {
+                return PlanReadiness::UnauthorizedRelay;
+            }
+        }
+        if self.choice == Choice::Direct {
+            return PlanReadiness::DirectOnly;
+        }
+        if !routerune_desktop_native::valid_relay_id(helper_id) {
+            return PlanReadiness::InvalidHelperId;
+        }
+        if config.is_empty() || !self.config_confirmed {
+            return PlanReadiness::ConfigUnreviewed;
+        }
+        PlanReadiness::Ready
     }
-    pub fn can_preview_disconnect(&self) -> bool {
-        self.choice != Choice::Direct
+
+    fn pin_reviewed(&mut self, helper_id: &str, config: &str, busy: bool) -> PinOutcome {
+        let readiness = self.plan_readiness(helper_id, config);
+        if busy || self.session.active().is_some() || !readiness.allows_pin() {
+            return PinOutcome::Blocked;
+        }
+        // Check the already reviewed path only on the explicit pin action.
+        // No file contents, queries, probes or background filesystem checks.
+        if readiness == PlanReadiness::Ready && !Path::new(config).is_file() {
+            self.config_confirmed = false;
+            self.notice = "Reviewed configuration is no longer available as a regular file. Review it again before pinning.".into();
+            return PinOutcome::ConfigUnavailable;
+        }
+        let relay = match &self.choice {
+            Choice::Relay(id) => Some(id.clone()),
+            Choice::Manual => Some("manual operator profile".into()),
+            Choice::Direct => None,
+        };
+        let pin = SessionPin {
+            game: self.game(),
+            region: self.region,
+            relay,
+            helper_id: if readiness == PlanReadiness::DirectOnly {
+                String::new()
+            } else {
+                helper_id.to_owned()
+            },
+            profile_path: if readiness == PlanReadiness::DirectOnly {
+                String::new()
+            } else {
+                config.to_owned()
+            },
+        };
+        if self.session.pin(pin).is_ok() {
+            self.notice =
+                "Selection pinned for this planned session. No network route applied.".into();
+            PinOutcome::Pinned
+        } else {
+            PinOutcome::Blocked
+        }
+    }
+
+    fn render_plan_review(
+        &mut self,
+        ui: &mut egui::Ui,
+        helper_id: &str,
+        config: &str,
+        busy: bool,
+    ) -> bool {
+        let mut invalidated = false;
+        ui.group(|ui| {
+            if let Some(pin) = self.session.active() {
+                ui.label(RichText::new("PINNED PLAN · NO ROUTE APPLIED").strong().color(crate::MINT));
+                ui.label(format!("Game: {}", pin.game));
+                ui.label(format!("Preferred region: {}", pin.region.map(local::region_name).unwrap_or("Any region")));
+                match pin.relay.as_deref() {
+                    None => { ui.label("Selection: Direct / no route applied"); }
+                    Some("manual operator profile") => { ui.label("Selection: Manual local profile (unmeasured)"); }
+                    Some(relay) => {
+                        ui.label(format!("Selection: Authorized relay {relay}"));
+                        if let Some(record) = self.directories.get(&pin.game)
+                            .and_then(|directory| directory.relays_for(&pin.game).find(|record| record.id == relay)) {
+                            ui.label(format!("Selected relay region: {}", local::region_name(record.region)));
+                        }
+                    }
+                }
+                if pin.relay.is_some() {
+                    ui.label(format!("Pinned helper ID: {}", pin.helper_id));
+                    ui.label("Matching configuration association pinned; contents not verified.");
+                } else {
+                    ui.label("No helper or configuration required for Direct.");
+                }
+                ui.label(RichText::new("The selection is frozen until you end this local pin. It is not a connected tunnel.").small().color(MUTED));
+                if ui.add_enabled(!busy, egui::Button::new("End pinned session")).clicked() {
+                    self.session.unpin();
+                    self.notice = "Pin released. No routing changes were made.".into();
+                }
+            } else {
+                let readiness = self.plan_readiness(helper_id, config);
+                ui.label(RichText::new("PLAN REVIEW · OFFLINE ONLY").strong().color(crate::MINT));
+                if local::game_id_valid(&self.game()) {
+                    ui.label(format!("Game: {}", self.game()));
+                } else {
+                    ui.label("Game: invalid or missing");
+                }
+                ui.label(format!("Preferred region: {}", self.region.map(local::region_name).unwrap_or("Any region")));
+                match &self.choice {
+                    Choice::Direct => { ui.label("Selection: Direct / no route applied"); }
+                    Choice::Manual => { ui.label("Selection: Manual local profile (unmeasured)"); }
+                    Choice::Relay(id) => {
+                        ui.label(format!("Selection: Relay candidate {id}"));
+                        let game = self.game();
+                        if let Some(record) = self.directories.get(&game)
+                            .and_then(|directory| directory.relays_for(&game).find(|record| &record.id == id)) {
+                            ui.label(format!("Selected relay region: {}", local::region_name(record.region)));
+                        }
+                    }
+                }
+                ui.label(RichText::new("Region preference filters manual relay choices and breaks equal measured scores; it does not prove the route or override evidence.").small().color(MUTED));
+                let guidance = if busy { "Wait for the current dry-run request to finish." } else { readiness.guidance() };
+                ui.label(RichText::new(guidance).strong().color(if readiness.allows_pin() && !busy { crate::MINT } else { crate::WARN }));
+                if ui.add_enabled(readiness.allows_pin() && !busy, egui::Button::new("Pin planned session")).clicked() {
+                    invalidated = self.pin_reviewed(helper_id, config, busy) == PinOutcome::ConfigUnavailable;
+                }
+            }
+        });
+        invalidated
     }
     pub fn render(
         &mut self,
@@ -249,18 +415,20 @@ impl RelayUi {
         }
         ui.add_enabled_ui(!locked,|ui|{
     let old_game=self.game();
-    ui.horizontal(|ui|{
-      egui::ComboBox::from_id_salt("game-selection").selected_text(match self.game_preset {GamePreset::Cs2=>"CS2",GamePreset::League=>"League of Legends",GamePreset::Custom=>"Custom game"}).show_ui(ui,|ui|{
+    ui.vertical(|ui|{
+      ui.label("Game");
+      egui::ComboBox::from_id_salt("game-selection").width((ui.available_width()-20.0).max(70.0)).selected_text(match self.game_preset {GamePreset::Cs2=>"CS2",GamePreset::League=>"League of Legends",GamePreset::Custom=>"Custom game"}).show_ui(ui,|ui|{
        ui.selectable_value(&mut self.game_preset,GamePreset::Cs2,"CS2");ui.selectable_value(&mut self.game_preset,GamePreset::League,"League of Legends");ui.selectable_value(&mut self.game_preset,GamePreset::Custom,"Custom game");
       });
       let old_region=self.region;
-      egui::ComboBox::from_id_salt("region-selection").selected_text(self.region.map(local::region_name).unwrap_or("Any region")).show_ui(ui,|ui|{
+      ui.label("Preferred region");
+      egui::ComboBox::from_id_salt("region-selection").width((ui.available_width()-20.0).max(70.0)).selected_text(self.region.map(local::region_name).unwrap_or("Any region")).show_ui(ui,|ui|{
        ui.selectable_value(&mut self.region,None,"Any region");
        for r in local::REGIONS{ui.selectable_value(&mut self.region,Some(r),local::region_name(r));}
       });
       if old_region!=self.region{self.clear_choice(helper_id,config);self.recompute_at(clock());changed=true;}
     });
-    if self.game_preset==GamePreset::Custom{ui.add(egui::TextEdit::singleline(&mut self.custom_game).hint_text("Custom game ID (lowercase)"));}
+    if self.game_preset==GamePreset::Custom{ui.add(egui::TextEdit::singleline(&mut self.custom_game).desired_width(ui.available_width()).hint_text("Custom game ID (lowercase)"));}
     let game=self.game();
     if old_game!=game {self.clear_choice(helper_id,config);self.round=None;self.assessment=None;self.measurements_consent=false;self.confirm_revoke=false;for row in &mut self.rows{row.approved=false;}changed=true;}
     if !local::game_id_valid(&game){ui.label(RichText::new("Use a lowercase game ID.").small().color(MUTED));}
@@ -268,7 +436,7 @@ impl RelayUi {
       ui.label("Proton VPN Free: personal testing only. Export your own authorized configuration; no endpoints or credentials are bundled.");
       ui.hyperlink_to("Proton official WireGuard instructions","https://protonvpn.com/support/wireguard-configurations");
       ui.label("RouteRune relay: self-host later on infrastructure you control; no RouteRune account is needed.");
-      ui.hyperlink_to("Self-host RouteRune relay documentation","https://github.com/sidalikharef/routerune/tree/integration/routerune-preview/docs/relay-deployment");
+      ui.hyperlink_to("Self-host RouteRune relay documentation","https://github.com/sidalikharef/routerune/tree/main/docs/relay-deployment");
       ui.label(RichText::new("Keep private keys in your local configuration file; never paste them in issues or relay lists.").small().color(MUTED));
     });
     ui.collapsing("Import local relay list",|ui|{
@@ -323,7 +491,7 @@ impl RelayUi {
     let relays:Vec<_>=self.directories.get(&game).map(|d|d.relays_for(&game).filter(|r|self.region.is_none_or(|region|r.region==region)).cloned().collect()).unwrap_or_default();
     let old=self.choice.clone();let mut choice=old.clone();
     let label=match &old{Choice::Direct=>"Direct / no route applied".into(),Choice::Manual=>"Manual local profile (unmeasured)".into(),Choice::Relay(id)=>id.clone()};
-    egui::ComboBox::from_id_salt("relay-choice").selected_text(label).show_ui(ui,|ui|{
+    egui::ComboBox::from_id_salt("relay-choice").width((ui.available_width()-20.0).max(70.0)).selected_text(label).show_ui(ui,|ui|{
      ui.selectable_value(&mut choice,Choice::Direct,"Direct / no route applied");
      ui.selectable_value(&mut choice,Choice::Manual,"Manual local profile (unmeasured)");
      for r in relays{ui.selectable_value(&mut choice,Choice::Relay(r.id.clone()),format!("{} · {}",r.id,local::region_name(r.region)));}
@@ -345,9 +513,9 @@ impl RelayUi {
     if self.choice!=Choice::Direct{
       if let Choice::Relay(id)=&self.choice{if let Some(r)=self.directories.get(&game).and_then(|d|d.relays_for(&game).find(|r|&r.id==id)){ui.label(format!("Selected local profile: {}",r.profile));}}
       ui.label("Local helper instance ID (1–10 lowercase letters or digits)");
-      if ui.text_edit_singleline(helper_id).changed(){changed=true;self.config_confirmed=false;}
+      if ui.add(egui::TextEdit::singleline(helper_id).desired_width(ui.available_width())).changed(){changed=true;self.config_confirmed=false;}
       ui.label("Private WireGuard config path (local only)");
-      if ui.add(egui::TextEdit::singleline(config).hint_text("/path/to/private-profile.conf")).changed(){self.config_confirmed=false;changed=true;}
+      if ui.add(egui::TextEdit::singleline(config).desired_width(ui.available_width()).hint_text("/path/to/private-profile.conf")).changed(){self.config_confirmed=false;changed=true;}
       if ui.add_enabled(!config.is_empty(),egui::Button::new("Use this matching local configuration")).clicked(){changed=true;self.config_confirmed=Path::new(config.as_str()).is_file();self.notice=if self.config_confirmed{"Local config path selected; contents not copied or logged.".into()}else{"Choose an existing regular local configuration file.".into()};}
     }
   });
@@ -426,44 +594,7 @@ impl RelayUi {
                 .color(MUTED),
             );
         }
-        if let Some(pin) = self.session.active() {
-            ui.label(format!(
-                "Session pinned: {} · {}",
-                pin.game,
-                pin.relay.as_deref().unwrap_or("direct")
-            ));
-            if !busy && ui.button("End pinned session").clicked() {
-                self.session.unpin();
-                self.notice = "Pin released. No routing changes were made.".into();
-            }
-        } else {
-            let can_pin = local::game_id_valid(&self.game())
-                && (self.choice == Choice::Direct
-                    || (self.config_confirmed
-                        && routerune_desktop_native::valid_relay_id(helper_id)));
-            if ui
-                .add_enabled(can_pin && !busy, egui::Button::new("Pin planned session"))
-                .clicked()
-            {
-                let relay = match &self.choice {
-                    Choice::Relay(id) => Some(id.clone()),
-                    Choice::Manual => Some("manual operator profile".into()),
-                    Choice::Direct => None,
-                };
-                let pin = SessionPin {
-                    game: self.game(),
-                    region: self.region,
-                    relay,
-                    helper_id: helper_id.clone(),
-                    profile_path: config.clone(),
-                };
-                if self.session.pin(pin).is_ok() {
-                    self.notice =
-                        "Selection pinned for this planned session. No network route applied."
-                            .into();
-                }
-            }
-        }
+        changed |= self.render_plan_review(ui, helper_id, config, busy);
         if !self.notice.is_empty() {
             ui.label(RichText::new(&self.notice).small().color(MUTED));
         }
@@ -594,6 +725,235 @@ mod tests {
             .find_map(|shape| find(&shape.shape, wanted))
     }
     #[test]
+    fn shared_plan_readiness_matches_pin_and_both_dry_run_actions() {
+        let mut ui = fixture();
+        let helper = "qa";
+        let config = "synthetic.conf";
+        let cases = [
+            (PlanReadiness::InvalidGame, false, false, false),
+            (PlanReadiness::UnauthorizedRelay, false, false, false),
+            (PlanReadiness::DirectOnly, true, false, false),
+            (PlanReadiness::InvalidHelperId, false, false, false),
+            (PlanReadiness::ConfigUnreviewed, false, false, true),
+            (PlanReadiness::Ready, true, true, true),
+        ];
+        for (readiness, pin, connect, disconnect) in cases {
+            assert_eq!(readiness.allows_pin(), pin);
+            assert_eq!(readiness.allows_preview(Action::Connect), connect);
+            assert_eq!(readiness.allows_preview(Action::Disconnect), disconnect);
+        }
+        assert_eq!(ui.plan_readiness("", ""), PlanReadiness::DirectOnly);
+        ui.game_preset = GamePreset::Custom;
+        ui.custom_game = "INVALID GAME".into();
+        ui.choice = Choice::Manual;
+        ui.config_confirmed = true;
+        assert_eq!(
+            ui.plan_readiness(helper, config),
+            PlanReadiness::InvalidGame
+        );
+        ui.game_preset = GamePreset::Cs2;
+        ui.choice = Choice::Relay("unapproved".into());
+        assert_eq!(
+            ui.plan_readiness(helper, config),
+            PlanReadiness::UnauthorizedRelay
+        );
+        ui.choice = Choice::Relay("relay-a".into());
+        ui.region = Some(Region::Marseille);
+        assert_eq!(
+            ui.plan_readiness("bad-id", config),
+            PlanReadiness::InvalidHelperId
+        );
+        ui.config_confirmed = false;
+        assert_eq!(
+            ui.plan_readiness(helper, config),
+            PlanReadiness::ConfigUnreviewed
+        );
+        ui.config_confirmed = true;
+        assert_eq!(
+            ui.plan_readiness(helper, ""),
+            PlanReadiness::ConfigUnreviewed
+        );
+        // Region is a preference, not a filter on a measured approved choice.
+        assert_eq!(ui.plan_readiness(helper, config), PlanReadiness::Ready);
+        assert_eq!(ui.pin_reviewed(helper, config, true), PinOutcome::Blocked);
+        assert!(ui.session.active().is_none());
+        ui.game_preset = GamePreset::League;
+        assert_eq!(
+            ui.plan_readiness(helper, config),
+            PlanReadiness::UnauthorizedRelay
+        );
+    }
+
+    #[test]
+    fn compact_plan_review_pointer_pin_rechecks_file_and_preserves_exact_readback() {
+        struct Harness {
+            ctx: egui::Context,
+            model: RelayUi,
+            helper: String,
+            config: String,
+            size: egui::Vec2,
+        }
+        impl Harness {
+            fn frame(&mut self, events: Vec<egui::Event>) -> egui::FullOutput {
+                self.ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, self.size)),
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            egui::ScrollArea::vertical().show(ui, |ui| {
+                                self.model.render_with_clock(
+                                    ui,
+                                    &mut self.helper,
+                                    &mut self.config,
+                                    false,
+                                    true,
+                                    || 1000,
+                                );
+                            });
+                        });
+                    },
+                )
+            }
+            fn visible(&self, frame: &egui::FullOutput, label: &str) -> Option<egui::Pos2> {
+                let pos = find_text(frame, label)?;
+                frame
+                    .shapes
+                    .iter()
+                    .any(|shape| {
+                        shape.clip_rect.contains(pos)
+                            && match &shape.shape {
+                                egui::Shape::Text(t) => {
+                                    t.galley.text() == label
+                                        && (t.pos + t.galley.rect.center().to_vec2()) == pos
+                                }
+                                _ => false,
+                            }
+                    })
+                    .then_some(pos)
+                    .filter(|p| p.x > 0.0 && p.x < self.size.x && p.y > 0.0 && p.y < self.size.y)
+            }
+            fn reach(&mut self, label: &str) -> egui::FullOutput {
+                let mut frame = self.frame(vec![]);
+                for delta in std::iter::repeat_n(-100.0, 10).chain(std::iter::repeat_n(100.0, 16)) {
+                    if self.visible(&frame, label).is_some() {
+                        return frame;
+                    }
+                    let pos = egui::pos2(self.size.x * 0.5, self.size.y * 0.75);
+                    let _ = self.frame(vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::MouseWheel {
+                            unit: egui::MouseWheelUnit::Point,
+                            delta: egui::vec2(0.0, delta),
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ]);
+                    for _ in 0..10 {
+                        frame = self.frame(vec![]);
+                    }
+                }
+                assert!(
+                    self.visible(&frame, label).is_some(),
+                    "unreachable {label} at {:?}",
+                    self.size
+                );
+                frame
+            }
+            fn click(&mut self, label: &str) -> egui::FullOutput {
+                let frame = self.reach(label);
+                let pos = self.visible(&frame, label).unwrap();
+                for pressed in [true, false] {
+                    let _ = self.frame(vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ]);
+                }
+                self.frame(vec![])
+            }
+        }
+        let root = std::env::temp_dir().join(format!(
+            "routerune-pin-fixture-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+        let path = root.join("fixture.conf");
+        for size in [egui::vec2(340.0, 430.0) / 1.3, egui::vec2(390.0, 560.0)] {
+            let ctx = egui::Context::default();
+            ctx.style_mut(|style| style.animation_time = 0.0);
+            let mut h = Harness {
+                ctx,
+                model: RelayUi::default(),
+                helper: String::new(),
+                config: String::new(),
+                size,
+            };
+            h.model.game_preset = GamePreset::League;
+            h.model.region = Some(Region::Amsterdam);
+            let _ = h.frame(vec![]);
+            let f = h.frame(vec![]);
+            assert!(h.visible(&f, "League of Legends").is_some());
+            assert!(h.visible(&f, "Amsterdam").is_some());
+            let _ = h.click("Pin planned session");
+            let pin = h.model.session.active().unwrap();
+            assert_eq!(pin.game, "league-of-legends");
+            assert_eq!(pin.region, Some(Region::Amsterdam));
+            assert!(pin.relay.is_none() && pin.profile_path.is_empty());
+            let f = h.reach("PINNED PLAN · NO ROUTE APPLIED");
+            assert!(find_text(&f, "Preferred region: Amsterdam").is_some());
+            let _ = h.click("End pinned session");
+            assert!(h.model.session.active().is_none());
+
+            h.model.choose(Choice::Manual, &mut h.helper, &mut h.config);
+            h.helper = "qa".into();
+            std::fs::write(
+                &path,
+                b"synthetic contents intentionally not a WireGuard configuration",
+            )
+            .unwrap();
+            h.config = path.to_string_lossy().into_owned();
+            let _ = h.click("Use this matching local configuration");
+            assert_eq!(
+                h.model.plan_readiness(&h.helper, &h.config),
+                PlanReadiness::Ready
+            );
+            std::fs::remove_file(&path).unwrap();
+            let _ = h.click("Pin planned session");
+            assert!(h.model.session.active().is_none());
+            assert!(!h.model.config_confirmed);
+            assert!(h.model.notice.contains("no longer available"));
+            std::fs::write(&path, b"synthetic non-config contents").unwrap();
+            let _ = h.click("Use this matching local configuration");
+            let _ = h.click("Pin planned session");
+            let pin = h.model.session.active().unwrap();
+            assert_eq!(pin.game, "league-of-legends");
+            assert_eq!(pin.helper_id, "qa");
+            assert_eq!(pin.profile_path, h.config);
+            let f = h.reach("Pinned helper ID: qa");
+            assert!(find_text(&f, "Selection: Manual local profile (unmeasured)").is_some());
+            let _ = h.click("End pinned session");
+            assert!(h.model.session.active().is_none());
+        }
+    }
+
+    #[test]
     fn visible_recommendation_expires_without_interaction_and_preserves_pinned_plan() {
         let ctx = egui::Context::default();
         let mut ui = fixture();
@@ -615,6 +975,9 @@ mod tests {
         let expired = frame(&ctx, &mut ui, &mut helper, &mut config, 1301, vec![]);
         assert!(find_text(&expired, "No comparable direct baseline").is_some());
         assert!(find_text(&expired, "Recommendation: Direct / no route applied").is_some());
+        assert!(find_text(&expired, "Selection: Authorized relay relay-a").is_some());
+        assert!(find_text(&expired, "Selected relay region: Paris").is_some());
+        assert!(find_text(&expired, "Preferred region: Any region").is_some());
         assert!(ui.choice == Choice::Relay("relay-a".into()));
         assert_eq!(ui.session.active(), Some(&pin));
         assert_eq!(helper, "qa");
