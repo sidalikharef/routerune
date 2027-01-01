@@ -4,6 +4,7 @@ mod connection_diagnostics_ui;
 mod dry_run_plan_ui;
 mod guided_capture_ui;
 mod latency_journal_ui;
+mod local_setup_ui;
 mod observation_chart_ui;
 mod ping_ui;
 mod relay_ui;
@@ -1796,6 +1797,46 @@ mod workspace_tests {
             assert_eq!(app.workspace, ConnectWorkspace::Connection);
             assert!(app.tunnel_ui.blocks_quit());
             scroll_to_control(&ctx, &mut app, size, "Disconnect");
+        }
+    }
+    #[test]
+    fn compact_first_run_guide_returns_to_real_controls_without_scan_or_consent() {
+        for (physical, scale) in [
+            (egui::vec2(390.0, 560.0), 1.0),
+            (egui::vec2(340.0, 430.0), 1.30),
+        ] {
+            let ctx = egui::Context::default();
+            let mut app = App::new(&ctx);
+            ctx.set_zoom_factor(scale);
+            let size = physical / scale;
+            let _ = draw(&ctx, &mut app, size, vec![]);
+            let before = app.tunnel_ui.fixture_readiness();
+            assert_eq!(before, (false, false, false));
+            scroll_to_control(&ctx, &mut app, size, "Next");
+            let f = draw(&ctx, &mut app, size, vec![]);
+            let _ = click(&ctx, &mut app, size, &f, "Next");
+            scroll_to_control(&ctx, &mut app, size, "Next");
+            let f = draw(&ctx, &mut app, size, vec![]);
+            let _ = click(&ctx, &mut app, size, &f, "Next");
+            scroll_to_control(&ctx, &mut app, size, "Return to profile controls");
+            let f = draw(&ctx, &mut app, size, vec![]);
+            let mut f = click(&ctx, &mut app, size, &f, "Return to profile controls");
+            for _ in 0..8 {
+                if visible_text_pos(&f, "LOCAL PROFILE", size).is_some() {
+                    break;
+                }
+                f = draw(&ctx, &mut app, size, vec![]);
+            }
+            assert!(visible_text_pos(&f, "LOCAL PROFILE", size).is_some());
+            assert!(visible_text_pos(&f, "Refresh", size).is_some());
+            assert_eq!(app.tunnel_ui.fixture_readiness(), before);
+            assert!(!app.tunnel_ui.blocks_quit());
+            // Recovery supersedes even a guide left at the review step.
+            app.tunnel_ui.fixture_uncertain_session();
+            let f = draw(&ctx, &mut app, size, vec![]);
+            assert!(text_pos(&f, "Return to profile controls").is_none());
+            scroll_to_control(&ctx, &mut app, size, "Disconnect");
+            assert!(app.tunnel_ui.blocks_quit());
         }
     }
 }
