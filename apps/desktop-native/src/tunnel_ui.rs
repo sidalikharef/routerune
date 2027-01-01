@@ -23,6 +23,17 @@ enum Event {
     Operation(Outcome, Operation),
 }
 
+#[derive(Clone, Copy, Default, PartialEq)]
+enum RecoveryJump {
+    #[default]
+    None,
+    Reset,
+    Reveal {
+        offset: f32,
+        retries: u8,
+    },
+}
+
 pub struct TunnelUi {
     discovery: Option<Discovery>,
     initial_scan_started: bool,
@@ -39,6 +50,10 @@ pub struct TunnelUi {
     diagnostics: Diagnostics,
     diagnostics_copied: bool,
     setup_guide: crate::local_setup_ui::SetupGuide,
+    // One-shot navigation only; never a connection action.
+    recovery_jump: RecoveryJump,
+    #[cfg(all(test, not(feature = "tray")))]
+    recovery_button_id: Option<egui::Id>,
     tx: Sender<Event>,
     rx: Receiver<Event>,
 }
@@ -61,6 +76,9 @@ impl Default for TunnelUi {
             diagnostics: Diagnostics::default(),
             diagnostics_copied: false,
             setup_guide: crate::local_setup_ui::SetupGuide::default(),
+            recovery_jump: RecoveryJump::None,
+            #[cfg(all(test, not(feature = "tray")))]
+            recovery_button_id: None,
             tx,
             rx,
         }
@@ -81,6 +99,21 @@ impl TunnelUi {
     }
     pub fn blocks_quit(&self) -> bool {
         self.owned.is_some()
+    }
+
+    pub(crate) fn recovery_scroll_offset(&self) -> Option<f32> {
+        self.owned.as_ref()?;
+        match self.recovery_jump {
+            RecoveryJump::None => None,
+            RecoveryJump::Reset => Some(0.0),
+            RecoveryJump::Reveal { offset, .. } => Some(offset),
+        }
+    }
+
+    pub(crate) fn request_recovery_jump(&mut self) {
+        if self.owned.is_some() {
+            self.recovery_jump = RecoveryJump::Reset;
+        }
     }
 
     #[cfg(all(test, not(feature = "tray")))]
@@ -111,6 +144,22 @@ impl TunnelUi {
         self.initial_scan_started = true;
         self.owned = Some("synthetic-fixture".into());
         self.state = State::Unknown;
+        self.request_recovery_jump();
+    }
+
+    #[cfg(all(test, not(feature = "tray")))]
+    pub(crate) fn fixture_recovery_idle(&self) -> bool {
+        self.owned.is_some()
+            && self.state == State::Unknown
+            && !self.busy
+            && self.operation.is_none()
+            && self.recovery_jump == RecoveryJump::None
+    }
+
+    #[cfg(all(test, not(feature = "tray")))]
+    pub(crate) fn fixture_recovery_focus(&self, ctx: &egui::Context) -> bool {
+        self.recovery_button_id
+            .is_some_and(|id| ctx.memory(|m| m.has_focus(id)))
     }
 
     pub fn quit_notice(&mut self) {
@@ -183,6 +232,8 @@ impl TunnelUi {
                 return;
             };
             self.owned = Some(id.clone());
+            self.request_recovery_jump();
+            ctx.request_repaint();
             self.proof = None;
             id
         } else {
@@ -286,6 +337,7 @@ impl TunnelUi {
                     match &result.state {
                         State::Disconnected => {
                             self.owned = None;
+                            self.recovery_jump = RecoveryJump::None;
                             self.proof = None;
                             self.consent = false;
                             self.probe = false;
@@ -649,8 +701,42 @@ impl TunnelUi {
                 .fill(Color32::from_rgb(51, 68, 85))
                 .corner_radius(8)
                 .min_size(egui::vec2(ui.available_width(), 42.0));
-        if ui.add_enabled(!self.busy, button).clicked() {
+        let disconnect = ui.add_enabled(!self.busy, button);
+        #[cfg(all(test, not(feature = "tray")))]
+        {
+            self.recovery_button_id = Some(disconnect.id);
+        }
+        if disconnect.clicked() {
             self.start(ctx, Operation::Disconnect);
+        }
+        match self.recovery_jump {
+            RecoveryJump::Reset => {
+                // The parent laid out this pass at offset zero. Record the
+                // real button's center relative to the visible content clip.
+                let offset = (disconnect.rect.center().y - ui.clip_rect().center().y).max(0.0);
+                self.recovery_jump = RecoveryJump::Reveal { offset, retries: 3 };
+                ctx.request_repaint();
+            }
+            RecoveryJump::Reveal { offset, retries } => {
+                let clip = ui.clip_rect().intersect(ctx.screen_rect());
+                if !clip.contains(disconnect.rect.center()) && retries > 0 {
+                    // First-pass DPI/layout changes may invalidate the initial
+                    // geometry. Correct against the actual viewport, bounded
+                    // to three passes; never lock the user's normal scrolling.
+                    let offset = (offset + disconnect.rect.center().y - clip.center().y).max(0.0);
+                    self.recovery_jump = RecoveryJump::Reveal {
+                        offset,
+                        retries: retries - 1,
+                    };
+                    ctx.request_repaint();
+                } else {
+                    self.recovery_jump = RecoveryJump::None;
+                    if !self.busy {
+                        disconnect.request_focus();
+                    }
+                }
+            }
+            RecoveryJump::None => {}
         }
         if ui
             .add_enabled(
