@@ -23,11 +23,6 @@ pub fn region_name(r: policy::Region) -> &'static str {
         policy::Region::Other => "Other",
     }
 }
-fn region(raw: &str) -> Option<policy::Region> {
-    REGIONS
-        .into_iter()
-        .find(|r| region_name(*r).to_ascii_lowercase() == raw)
-}
 pub fn game_id_valid(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 64
@@ -57,50 +52,41 @@ pub struct ReviewRow {
     line: String,
 }
 pub fn stage_manifest(text: &str) -> Result<Vec<ReviewRow>, String> {
-    if text.len() > MAX_FILE {
-        return Err("Relay list exceeds 64 KiB.".into());
-    }
-    let mut entries = Vec::new();
-    for (n, line) in text.lines().enumerate() {
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let fail = || format!("Invalid relay manifest at line {}.", n + 1);
-        let f = line.split('\t').collect::<Vec<_>>();
-        if f.len() != 5 || line.len() > 512 || entries.len() >= 64 {
-            return Err(fail());
-        }
-        let relay = policy::Relay {
-            id: f[0].into(),
-            provider: f[1].into(),
-            region: region(f[2]).ok_or_else(fail)?,
-            probe: f[3].parse::<SocketAddr>().map_err(|_| fail())?,
-            profile: f[4].into(),
+    let rows = policy::validate_manifest(text).map_err(|error| {
+        use policy::DirectoryError::*;
+        let category = match error.reason {
+            InvalidLine => "Invalid tab-separated row, row length or entry count",
+            InvalidIdentifier => "Invalid relay, provider or profile identifier",
+            InvalidRegion => "Unsupported region",
+            InvalidEndpoint => "Probe must be an allowed private numeric socket",
+            DuplicateId => "Duplicate relay identifier",
+            DuplicateProfile => "Duplicate local profile identifier",
+            TooManyEntries => "Manifest exceeds the size or entry limit",
+            UnapprovedEntry => "Relay approval required",
+            InvalidGame => "Invalid game identifier",
         };
-        // Only staged metadata. Final validation/authorization remains in Directory::import_local.
-        if ![&relay.id, &relay.provider, &relay.profile]
-            .iter()
-            .all(|s| game_id_valid(s))
-        {
-            return Err(fail());
+        match error.line {
+            Some(line) => format!("Manifest rejected at line {line}: {category}."),
+            None => format!("Manifest rejected: {category}."),
         }
-        let probe_ok = match relay.probe.ip() {
-            std::net::IpAddr::V4(ip) => ip.is_private(),
-            std::net::IpAddr::V6(ip) => {
-                (ip.segments()[0] & 0xfe00) == 0xfc00
-                    && matches!(relay.probe,SocketAddr::V6(v) if v.scope_id()==0&&v.flowinfo()==0)
-            }
-        };
-        if !probe_ok || relay.probe.port() == 0 {
-            return Err(fail());
-        }
-        entries.push(ReviewRow {
-            relay,
+    })?;
+    let lines: Vec<_> = text.lines().collect();
+    Ok(rows
+        .into_iter()
+        .map(|row| ReviewRow {
+            relay: row.relay,
             approved: false,
-            line: line.into(),
-        });
-    }
-    Ok(entries)
+            line: lines[row.line - 1].to_owned(),
+        })
+        .collect())
+}
+/// Redacted syntax-review summary: no row values, file paths or identifiers.
+pub fn manifest_summary(rows: &[ReviewRow]) -> String {
+    let regions = REGIONS
+        .iter()
+        .filter(|&&region| rows.iter().any(|r| r.relay.region == region))
+        .count();
+    format!("{} valid metadata row(s) across {regions} region(s). Syntax only; no authorization or connectivity verified.", rows.len())
 }
 pub fn import_reviewed(rows: &[ReviewRow], game: &str) -> Result<policy::Directory, String> {
     if !game_id_valid(game) {
@@ -297,6 +283,27 @@ mod tests {
         assert_eq!(d.relays_for("other").count(), 0);
         assert!(stage_manifest("a\toperator\tparis\t192.0.2.1:19090\tp").is_err());
         assert!(stage_manifest("a\toperator\tparis\t10.1.2.3:19090\t../secret").is_err());
+    }
+    #[test]
+    fn staged_review_has_shared_strict_errors_and_redacted_summary() {
+        let first = "sensitive-id\tprivate-provider\tparis\t10.1.2.3:19090\tprivate-profile";
+        let rows = stage_manifest(first).unwrap();
+        let summary = manifest_summary(&rows);
+        assert_eq!(summary, "1 valid metadata row(s) across 1 region(s). Syntax only; no authorization or connectivity verified.");
+        assert!(
+            !summary.contains("private-")
+                && !summary.contains("10.1.2.3")
+                && !summary.contains("sensitive-id")
+        );
+        assert!(!rows[0].approved);
+        let duplicate =
+            format!("{first}\nother\tprivate-provider\tparis\t10.1.2.4:19090\tprivate-profile");
+        let error = stage_manifest(&duplicate).unwrap_err();
+        assert_eq!(
+            error,
+            "Manifest rejected at line 2: Duplicate local profile identifier."
+        );
+        assert!(!error.contains("private-") && !error.contains("10.1.2.4"));
     }
     #[test]
     fn pin_requires_explicit_unpin() {

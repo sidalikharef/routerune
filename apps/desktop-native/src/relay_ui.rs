@@ -30,6 +30,8 @@ pub struct RelayUi {
     choice: Choice,
     manifest_path: String,
     rows: Vec<ReviewRow>,
+    manifest_summary: Option<String>,
+    confirm_revoke: bool,
     directories: HashMap<String, Directory>,
     measurements_path: String,
     measurements_consent: bool,
@@ -48,6 +50,8 @@ impl Default for RelayUi {
             choice: Choice::Direct,
             manifest_path: String::new(),
             rows: Vec::new(),
+            manifest_summary: None,
+            confirm_revoke: false,
             directories: HashMap::new(),
             measurements_path: String::new(),
             measurements_consent: false,
@@ -87,6 +91,84 @@ impl RelayUi {
         }
         self.choice = choice;
     }
+    fn stage_result(&mut self, result: Result<Vec<ReviewRow>, String>) {
+        // A file review is never an authorization change. A failed review
+        // discards only the staged rows, not existing imports or plans.
+        self.rows.clear();
+        self.confirm_revoke = false;
+        match result {
+            Ok(rows) => {
+                self.manifest_summary = Some(local::manifest_summary(&rows));
+                self.rows = rows;
+                self.notice =
+                    "Review the staged metadata; previous authorizations and plan are unchanged."
+                        .into();
+            }
+            Err(error) => {
+                self.manifest_summary = Some(error);
+                self.notice =
+                    "No staged rows. Previous authorizations and plan are unchanged.".into();
+            }
+        }
+    }
+    fn replacement_locked(&self, authorization_locked: bool) -> bool {
+        authorization_locked
+            && (self.directories.contains_key(&self.game()) || self.choice != Choice::Direct)
+    }
+    fn import_staged(
+        &mut self,
+        authorization_locked: bool,
+        helper_id: &mut String,
+        config: &mut String,
+    ) -> bool {
+        if self.session.active().is_some() || self.replacement_locked(authorization_locked) {
+            self.notice = "End the pinned plan and resolve active, busy or uncertain tunnel status before replacing authorization.".into();
+            return false;
+        }
+        let game = self.game();
+        match local::import_reviewed(&self.rows, &game) {
+            Ok(dir) => {
+                let count = dir.relays_for(&game).count();
+                self.directories.insert(game, dir);
+                self.clear_choice(helper_id, config);
+                self.round = None;
+                self.assessment = None;
+                self.measurements_consent = false;
+                self.confirm_revoke = false;
+                self.notice = format!("Imported {count} explicitly reviewed relay(s) for this game. No route applied; other games unchanged.");
+                true
+            }
+            Err(error) => {
+                self.notice = format!("{error} Existing authorization and plan retained.");
+                false
+            }
+        }
+    }
+    fn revoke_current(
+        &mut self,
+        authorization_locked: bool,
+        helper_id: &mut String,
+        config: &mut String,
+    ) -> bool {
+        if !self.confirm_revoke || authorization_locked || self.session.active().is_some() {
+            self.confirm_revoke = false;
+            return false;
+        }
+        self.confirm_revoke = false;
+        if self.directories.remove(&self.game()).is_none() {
+            return false;
+        }
+        self.clear_choice(helper_id, config);
+        self.round = None;
+        self.assessment = None;
+        self.measurements_consent = false;
+        for row in &mut self.rows {
+            row.approved = false;
+        }
+        self.notice =
+            "Authorization removed for this game only. No system profile or route changed.".into();
+        true
+    }
     fn recompute_at(&mut self, now: u64) {
         let game = self.game();
         self.assessment = match (&self.round, self.directories.get(&game)) {
@@ -106,8 +188,16 @@ impl RelayUi {
         helper_id: &mut String,
         config: &mut String,
         busy: bool,
+        authorization_locked: bool,
     ) -> bool {
-        self.render_with_clock(ui, helper_id, config, busy, unix_seconds)
+        self.render_with_clock(
+            ui,
+            helper_id,
+            config,
+            busy,
+            authorization_locked,
+            unix_seconds,
+        )
     }
     fn render_with_clock(
         &mut self,
@@ -115,10 +205,16 @@ impl RelayUi {
         helper_id: &mut String,
         config: &mut String,
         busy: bool,
+        authorization_locked: bool,
         clock: impl Fn() -> u64,
     ) -> bool {
         let mut changed = false;
         let locked = busy || self.session.active().is_some();
+        if locked || authorization_locked {
+            self.confirm_revoke = false;
+        } else if self.directories.contains_key(&self.game()) {
+            ui.ctx().request_repaint_after(Duration::from_secs(1));
+        }
         // A local clock tick is enough to invalidate evidence. It must never
         // change an existing plan, profile, pin or active connection.
         if self.round.is_some() {
@@ -140,7 +236,7 @@ impl RelayUi {
     });
     if self.game_preset==GamePreset::Custom{ui.add(egui::TextEdit::singleline(&mut self.custom_game).hint_text("Custom game ID (lowercase)"));}
     let game=self.game();
-    if old_game!=game {self.clear_choice(helper_id,config);self.round=None;self.assessment=None;self.measurements_consent=false;for row in &mut self.rows{row.approved=false;}changed=true;}
+    if old_game!=game {self.clear_choice(helper_id,config);self.round=None;self.assessment=None;self.measurements_consent=false;self.confirm_revoke=false;for row in &mut self.rows{row.approved=false;}changed=true;}
     if !local::game_id_valid(&game){ui.label(RichText::new("Use a lowercase game ID.").small().color(MUTED));}
     ui.collapsing("Local configuration help",|ui|{
       ui.label("Proton VPN Free: personal testing only. Export your own authorized configuration; no endpoints or credentials are bundled.");
@@ -150,14 +246,23 @@ impl RelayUi {
       ui.label(RichText::new("Keep private keys in your local configuration file; never paste them in issues or relay lists.").small().color(MUTED));
     });
     ui.collapsing("Import local relay list",|ui|{
-      ui.add(egui::TextEdit::singleline(&mut self.manifest_path).hint_text("Authorized relay TSV path"));
+      if ui.add(egui::TextEdit::singleline(&mut self.manifest_path).hint_text("Authorized relay TSV path")).changed() {
+        self.rows.clear(); self.manifest_summary=None; self.confirm_revoke=false;
+      }
       if ui.button("Load for review").clicked(){
        let result=local::read_local_file(Path::new(&self.manifest_path)).and_then(|text|local::stage_manifest(&text));
-       self.rows.clear();self.directories.clear();self.round=None;self.assessment=None;self.measurements_consent=false;self.clear_choice(helper_id,config);changed=true;
-       match result{Ok(rows)=>{self.rows=rows;self.notice="Review every relay you authorize for this game. Nothing is approved yet.".into();},Err(err)=>self.notice=err}
+       self.stage_result(result);
       }
+      if let Some(summary)=&self.manifest_summary {
+        ui.label(RichText::new(summary).small().color(MUTED));
+        if ui.button("Copy redacted validation summary").clicked() {
+          ui.ctx().copy_text(summary.clone());
+        }
+      }
+      let imported = self.directories.get(&game).map(|d| d.relays_for(&game).count()).unwrap_or(0);
+      ui.label(format!("{imported} currently authorized relay(s) for this game"));
       if !self.rows.is_empty(){
-       ui.label("Review exact metadata. Select only relays with provider permission and an independently verified local profile.");
+       ui.label("Syntax validity is not authorization. Review exact metadata; approve only relays with provider permission and independently verified local profiles.");
        for row in &mut self.rows{
          ui.group(|ui|{
            ui.label(format!("{} · {} · {}",row.relay.id,row.relay.provider,local::region_name(row.relay.region)));
@@ -165,13 +270,28 @@ impl RelayUi {
            ui.checkbox(&mut row.approved,format!("I authorize this relay for {game} and verified its local profile"));
          });
        }
-       if ui.add_enabled(local::game_id_valid(&game),egui::Button::new("Import reviewed relays")).clicked(){
-        self.clear_choice(helper_id,config);self.round=None;self.assessment=None;self.measurements_consent=false;changed=true;
-        match local::import_reviewed(&self.rows,&game){
-         Ok(dir)=>{let count=dir.relays_for(&game).count();self.directories.insert(game.clone(),dir);self.notice=format!("Imported {count} explicitly reviewed relay(s) for {game}. No network access.");}
-         Err(err)=>{self.notice=err;self.directories.remove(&game);}
-        }
+       let replacement_locked = self.replacement_locked(authorization_locked);
+       if replacement_locked {
+         ui.label(RichText::new("Refresh local status (within 60 seconds) and resolve active, busy or uncertain tunnel state before replacing existing authorization. Staging is review-only.").small().color(MUTED));
        }
+       if ui.add_enabled(local::game_id_valid(&game)&&!replacement_locked,egui::Button::new("Import reviewed relays")).clicked(){
+        changed |= self.import_staged(authorization_locked,helper_id,config);
+       }
+      }
+      if imported>0 {
+        if authorization_locked {
+          ui.label(RichText::new("Local revocation requires a recent nonconflicting idle inspection (within 60 seconds). Refresh connection status or finish recovery first.").small().color(MUTED));
+        }
+        if ui.add_enabled(!authorization_locked,egui::Button::new("Remove local authorization for this game")).clicked() {
+          self.confirm_revoke=true;
+        }
+        if self.confirm_revoke {
+          ui.label("Remove only this game's imported relay authorization and related unpinned plan? No system profile or route will change.");
+          if ui.button("Confirm local revocation").clicked() {
+            changed |= self.revoke_current(authorization_locked,helper_id,config);
+          }
+          if ui.button("Cancel revocation").clicked() { self.confirm_revoke=false; }
+        }
       }
     });
     let relays:Vec<_>=self.directories.get(&game).map(|d|d.relays_for(&game).filter(|r|self.region.is_none_or(|region|r.region==region)).cloned().collect()).unwrap_or_default();
@@ -395,6 +515,17 @@ mod tests {
         now: u64,
         events: Vec<egui::Event>,
     ) -> egui::FullOutput {
+        frame_with_lock(ctx, model, helper, config, now, events, false)
+    }
+    fn frame_with_lock(
+        ctx: &egui::Context,
+        model: &mut RelayUi,
+        helper: &mut String,
+        config: &mut String,
+        now: u64,
+        events: Vec<egui::Event>,
+        authorization_locked: bool,
+    ) -> egui::FullOutput {
         ctx.run(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
@@ -406,7 +537,14 @@ mod tests {
             },
             |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    model.render_with_clock(ui, helper, config, false, || now);
+                    model.render_with_clock(
+                        ui,
+                        helper,
+                        config,
+                        false,
+                        authorization_locked,
+                        || now,
+                    );
                 });
             },
         )
@@ -537,5 +675,199 @@ mod tests {
         assert!(ui.choice == Choice::Direct);
         assert!(helper.is_empty() && config.is_empty());
         assert!(!ui.config_confirmed);
+    }
+    fn another_directory() -> Directory {
+        let mut rows =
+            local::stage_manifest("other\toperator\tmarseille\t10.2.3.4:19090\tother-profile")
+                .unwrap();
+        rows[0].approved = true;
+        local::import_reviewed(&rows, "league-of-legends").unwrap()
+    }
+    #[test]
+    fn malformed_review_and_failed_import_keep_prior_plan_and_authorization() {
+        let mut ui = fixture();
+        ui.directories
+            .insert("league-of-legends".into(), another_directory());
+        ui.choice = Choice::Relay("relay-a".into());
+        ui.config_confirmed = true;
+        ui.recompute_at(1020);
+        let mut helper = "qa".to_owned();
+        let mut config = "fixture.conf".to_owned();
+        ui.stage_result(local::stage_manifest("bad-private-fixture"));
+        assert!(ui.rows.is_empty());
+        assert_eq!(ui.manifest_summary.as_deref(), Some("Manifest rejected at line 1: Invalid tab-separated row, row length or entry count."));
+        assert!(!ui.import_staged(false, &mut helper, &mut config));
+        assert_eq!(ui.directories.len(), 2);
+        assert!(ui.choice == Choice::Relay("relay-a".into()));
+        assert!(ui.round.is_some() && ui.assessment.is_some() && ui.config_confirmed);
+        assert_eq!(helper, "qa");
+        assert_eq!(config, "fixture.conf");
+        let rows =
+            local::stage_manifest("new\toperator\tparis\t10.3.4.5:19090\tnew-profile").unwrap();
+        ui.stage_result(Ok(rows));
+        assert!(!ui.rows[0].approved);
+        assert!(!ui.import_staged(false, &mut helper, &mut config));
+        ui.rows[0].approved = true;
+        assert!(
+            !ui.import_staged(true, &mut helper, &mut config),
+            "uncertain state cannot replace existing authorization"
+        );
+        assert!(ui.choice == Choice::Relay("relay-a".into()));
+        assert!(ui.import_staged(false, &mut helper, &mut config));
+        assert_eq!(ui.directories.len(), 2);
+        assert_eq!(
+            ui.directories["cs2"].relays_for("cs2").next().unwrap().id,
+            "new"
+        );
+        assert_eq!(
+            ui.directories["league-of-legends"]
+                .relays_for("league-of-legends")
+                .count(),
+            1
+        );
+        assert!(ui.choice == Choice::Direct);
+        assert!(ui.round.is_none() && ui.assessment.is_none());
+        assert!(helper.is_empty() && config.is_empty());
+    }
+    #[test]
+    fn fresh_offline_import_is_explicit_and_never_replaces_an_existing_plan() {
+        let mut ui = RelayUi::default();
+        let mut helper = String::new();
+        let mut config = String::new();
+        ui.stage_result(local::stage_manifest(
+            "new\toperator\tparis\t10.3.4.5:19090\tnew-profile",
+        ));
+        assert!(!ui.import_staged(true, &mut helper, &mut config));
+        assert!(ui.directories.is_empty());
+        ui.rows[0].approved = true;
+        assert!(ui.import_staged(true, &mut helper, &mut config));
+        assert_eq!(ui.directories.len(), 1);
+        assert!(ui.choice == Choice::Direct && helper.is_empty() && config.is_empty());
+        assert!(!ui.import_staged(true, &mut helper, &mut config));
+    }
+    #[test]
+    fn revocation_never_changes_pinned_or_uncertain_plan() {
+        let mut ui = fixture();
+        ui.choice = Choice::Relay("relay-a".into());
+        let mut helper = "qa".to_owned();
+        let mut config = "fixture.conf".to_owned();
+        ui.confirm_revoke = true;
+        assert!(!ui.revoke_current(true, &mut helper, &mut config));
+        let pin = SessionPin {
+            game: "cs2".into(),
+            region: None,
+            relay: Some("relay-a".into()),
+            helper_id: helper.clone(),
+            profile_path: config.clone(),
+        };
+        ui.session.pin(pin.clone()).unwrap();
+        ui.confirm_revoke = true;
+        assert!(!ui.revoke_current(false, &mut helper, &mut config));
+        assert_eq!(ui.session.active(), Some(&pin));
+        assert_eq!(ui.directories.len(), 1);
+        assert_eq!(helper, "qa");
+        assert_eq!(config, "fixture.conf");
+        assert!(ui.choice == Choice::Relay("relay-a".into()) && ui.round.is_some());
+    }
+    #[test]
+    fn actual_native_review_copy_and_confirmed_per_game_revocation() {
+        struct Harness {
+            ctx: egui::Context,
+            ui: RelayUi,
+            helper: String,
+            config: String,
+            locked: bool,
+        }
+        impl Harness {
+            fn frame(&mut self, events: Vec<egui::Event>) -> egui::FullOutput {
+                frame_with_lock(
+                    &self.ctx,
+                    &mut self.ui,
+                    &mut self.helper,
+                    &mut self.config,
+                    1020,
+                    events,
+                    self.locked,
+                )
+            }
+            fn click(&mut self, frame: &egui::FullOutput, label: &str) -> egui::FullOutput {
+                let pos =
+                    find_text(frame, label).unwrap_or_else(|| panic!("Missing control {label}"));
+                let button = |pressed| egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                self.frame(vec![egui::Event::PointerMoved(pos), button(true)]);
+                self.frame(vec![button(false)])
+            }
+        }
+        let mut h = Harness {
+            ctx: egui::Context::default(),
+            ui: fixture(),
+            helper: "qa".into(),
+            config: "fixture.conf".into(),
+            locked: false,
+        };
+        h.ui.choice = Choice::Relay("relay-a".into());
+        h.ui.directories
+            .insert("league-of-legends".into(), another_directory());
+        h.ui.stage_result(local::stage_manifest(
+            "private-id\tprivate-provider\tparis\t10.3.4.5:19090\tprivate-profile",
+        ));
+        h.frame(vec![]);
+        let f = h.frame(vec![]);
+        h.click(&f, "Import local relay list");
+        let mut f = h.frame(vec![]);
+        for _ in 0..30 {
+            f = h.frame(vec![]);
+        }
+        let copied = h.click(&f, "Copy redacted validation summary");
+        let expected = h.ui.manifest_summary.as_ref().unwrap();
+        assert!(copied.platform_output.commands.iter().any(
+            |command| matches!(command, egui::OutputCommand::CopyText(text) if text == expected)
+        ));
+        assert!(!expected.contains("private-") && !expected.contains("10.3.4.5"));
+        // Exercise the actual review button against a nonexistent fixture path.
+        h.ui.manifest_path = std::env::temp_dir()
+            .join(format!(
+                "routerune-nonexistent-review-{}",
+                std::process::id()
+            ))
+            .to_string_lossy()
+            .into_owned();
+        let f = h.frame(vec![]);
+        h.click(&f, "Load for review");
+        assert!(h.ui.rows.is_empty());
+        assert_eq!(
+            h.ui.manifest_summary.as_deref(),
+            Some("Could not open the selected local file.")
+        );
+        assert!(h.ui.directories.contains_key("cs2"));
+        assert!(h.ui.choice == Choice::Relay("relay-a".into()));
+        assert!(h.ui.round.is_some());
+        assert_eq!(h.helper, "qa");
+        assert_eq!(h.config, "fixture.conf");
+        let f = h.frame(vec![]);
+        h.click(&f, "Remove local authorization for this game");
+        assert!(h.ui.directories.contains_key("cs2"));
+        assert!(h.ui.confirm_revoke);
+        h.locked = true;
+        let f = h.frame(vec![]);
+        assert!(find_text(&f, "Confirm local revocation").is_none());
+        assert!(!h.ui.confirm_revoke);
+        assert!(h.ui.directories.contains_key("cs2"));
+        h.locked = false;
+        let f = h.frame(vec![]);
+        h.click(&f, "Remove local authorization for this game");
+        let f = h.frame(vec![]);
+        h.click(&f, "Confirm local revocation");
+        assert!(!h.ui.directories.contains_key("cs2"));
+        assert!(h.ui.directories.contains_key("league-of-legends"));
+        assert!(h.ui.choice == Choice::Direct);
+        assert!(h.ui.round.is_none());
+        assert!(h.helper.is_empty() && h.config.is_empty());
+        assert!(h.ui.rows.iter().all(|row| !row.approved));
     }
 }

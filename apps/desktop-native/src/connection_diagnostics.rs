@@ -318,6 +318,20 @@ impl Diagnostics {
         self.scan_elapsed = Some(self.elapsed(now));
         self.push(ActivityKind::ScanFinished(self.scan), now);
     }
+    /// Conservative recent local observation, not a guarantee that external
+    /// OS state has remained unchanged since the read-only inspection.
+    pub fn recent_non_conflicting_scan(&self, now: Instant, max_age_seconds: u64) -> bool {
+        matches!(
+            self.scan,
+            Scan::Available {
+                conflict: false,
+                ..
+            }
+        ) && self.scan_elapsed.is_some_and(|at| {
+            let elapsed = self.elapsed(now);
+            elapsed >= at && elapsed - at <= max_age_seconds
+        })
+    }
     pub fn requested(&mut self, operation: Operation, now: Instant) {
         if operation != Operation::Poll {
             self.push(ActivityKind::Requested(operation), now);
