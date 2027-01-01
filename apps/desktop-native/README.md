@@ -72,7 +72,26 @@ Expand **Connection diagnostics** on the Connect tab to inspect the last local p
 
 Choose **Copy redacted diagnostics** to copy fixed outcome categories, candidate counts and relative timestamps to your clipboard; it excludes profile/connection IDs, interface names, addresses, raw system error strings, credentials and network contents. **Clear activity** clears only the in-memory event list, not connection state or the separate saved latency journal. Diagnostics are never written to disk or sent anywhere automatically. A local profile being active or a check succeeding is not evidence of gameplay latency improvement.
 
-The existing optional game-route planner invokes only `routerune connect --id ID --config PATH --dry-run --json` and `routerune disconnect --id ID --dry-run --json`. It validates the planning response; it never applies game routes. Set `ROUTERUNE_HELPER` to a trusted helper path for preview, independent of the NetworkManager connection mode.
+The optional Linux game-route planner invokes only `routerune connect --id ID --config PATH --dry-run --json` and `routerune disconnect --id ID --dry-run --json`. It validates the planning response; it never applies game routes. The native desktop preview **does not bundle the separate CLI helper**. Personal NetworkManager/Windows VPN controls do not need it.
+
+Expand **Trusted local dry-run helper** in Relay plan. Build the separate default
+CLI from the trusted repository (root `cargo build --locked --release`, no
+experimental Apply feature), then enter its absolute local executable path
+(`target/release/routerune` under that trusted checkout).
+`ROUTERUNE_HELPER` can prefill the draft but does not approve it. The explicit
+**Find routerune on PATH** action checks up to 64 entries (absolute directories
+only, file metadata; no executable reads/invocation) and offers a draft candidate.
+**Review and trust helper path** requires a bounded regular executable without
+setuid/setgid mode. This is local metadata review, not validation of code,
+authenticity, signature or safety. It never installs or executes a helper.
+
+An explicit dry-run request is bound to the reviewed resolved path and file
+identity, and rechecks metadata at request start, before invocation and on
+completion. Editing/clearing/re-reviewing the helper invalidates previous
+results; a mismatch discards the result and requires review again. Explicit
+Copy also rechecks the helper. No background monitoring or path export occurs;
+do not substitute untrusted executables or assume the metadata snapshot
+prevents deliberate same-user tampering.
 
 Release signup is entirely optional. Set ROUTERUNE_RELEASE_URL to the trusted HTTPS origin of the Go release-mail service. Until configured, submission is disabled. An explicit opt-in posts only email and consent to /subscribe. The reviewed email and consent are locked while that request is pending; a request without confirmed acceptance preserves the draft for an explicit retry. Closing the application is not cancellation of a submitted request. A matching accepted response consumes only that submitted review; Accepted 202 means request accepted, not email delivery or confirmed enrollment. Email is not persisted by this client. The backend is not deployed or delivery-verified. No mandatory accounts, tracking, billing, telemetry, or credentials.
 
