@@ -389,6 +389,9 @@ impl App {
                         ui.selectable_value(&mut self.workspace, workspace, label)
                             .on_hover_text(hint);
                     }
+                    if self.workspace == ConnectWorkspace::Compare {
+                        self.ping_ui.navigation_menu(ui);
+                    }
                 });
             });
     }
@@ -697,7 +700,7 @@ impl App {
                 ui.close_menu();
             }
             ui.label(
-                RichText::new("Ctrl + / − adjusts size. Alt+1/2/3 switches Connect workspaces.")
+                RichText::new("Ctrl + / − adjusts size. Alt+1/2/3 switches Connect workspaces. In Compare, Alt+4/5/6/7 jumps to entry, review, history or top.")
                     .small()
                     .color(MUTED),
             );
@@ -1701,5 +1704,98 @@ mod workspace_tests {
             !app.preview_busy(),
             "manual confirmation did not run helper"
         );
+    }
+    #[test]
+    fn sticky_compare_jump_pointer_keyboard_scroll_preserves_draft_and_recovery() {
+        for (physical, scale, flagged) in [
+            (egui::vec2(390.0, 560.0), 1.0, false),
+            (egui::vec2(340.0, 430.0), 1.0, true),
+            (egui::vec2(340.0, 430.0), 1.30, true),
+        ] {
+            let ctx = egui::Context::default();
+            let mut app = App::new(&ctx);
+            app.workspace = ConnectWorkspace::Compare;
+            app.tunnel_ui.fixture_uncertain_session();
+            app.ping_ui.fixture_navigation_draft(flagged);
+            ctx.set_zoom_factor(scale);
+            let size = physical / scale;
+            let expected = app.ping_ui.fixture_navigation_state();
+            let _ = draw(&ctx, &mut app, size, vec![]);
+            let f = draw(&ctx, &mut app, size, vec![]);
+            assert!(visible_text_pos(&f, "Jump", size).is_some());
+            assert!(visible_text_pos(&f, "Connection controls", size).is_some());
+            let f = click(&ctx, &mut app, size, &f, "Jump");
+            let mut f = click(&ctx, &mut app, size, &f, "Saved comparisons · Alt+6");
+            for _ in 0..8 {
+                if visible_text_pos(&f, "Saved local comparisons", size).is_some() {
+                    break;
+                }
+                f = draw(&ctx, &mut app, size, vec![]);
+            }
+            assert!(
+                visible_text_pos(&f, "Saved local comparisons", size).is_some(),
+                "history not reached at {size:?}, position {:?}, focus {:?}",
+                text_pos(&f, "Saved local comparisons"),
+                ctx.memory(|m| m.focused())
+            );
+            assert!(visible_text_pos(&f, "Jump", size).is_some());
+            assert!(visible_text_pos(&f, "Connection controls", size).is_some());
+            assert!(
+                text_pos(&f, "Load saved history").is_none(),
+                "jump never opens or loads journal"
+            );
+            let history_focus = ctx
+                .memory(|m| m.focused())
+                .expect("history heading focused");
+            let mut f = keyboard(&ctx, &mut app, size, egui::Key::Num5);
+            for _ in 0..8 {
+                if visible_text_pos(&f, "REVIEW COMPARISON", size).is_some() {
+                    break;
+                }
+                f = draw(&ctx, &mut app, size, vec![]);
+            }
+            assert!(
+                visible_text_pos(&f, "REVIEW COMPARISON", size).is_some(),
+                "review not reached at {size:?}"
+            );
+            assert!(ctx
+                .memory(|m| m.focused())
+                .is_some_and(|id| id != history_focus));
+            let mut f = keyboard(&ctx, &mut app, size, egui::Key::Num4);
+            for _ in 0..8 {
+                if visible_text_pos(&f, "GAME & REGION", size).is_some() {
+                    break;
+                }
+                f = draw(&ctx, &mut app, size, vec![]);
+            }
+            assert!(
+                visible_text_pos(&f, "GAME & REGION", size).is_some(),
+                "entry not reached at {size:?}"
+            );
+            let mut f = keyboard(&ctx, &mut app, size, egui::Key::Num7);
+            for _ in 0..8 {
+                if visible_text_pos(&f, "Compare actual in-game samples", size).is_some() {
+                    break;
+                }
+                f = draw(&ctx, &mut app, size, vec![]);
+            }
+            assert!(
+                visible_text_pos(&f, "Compare actual in-game samples", size).is_some(),
+                "top not reached at {size:?}"
+            );
+            assert_eq!(app.ping_ui.fixture_navigation_state(), expected);
+            assert_eq!(
+                app.ping_ui.fixture_draft_values(),
+                (
+                    "Synthetic navigation comparison",
+                    "80 80 80 80 80 80 80 80 80 80"
+                )
+            );
+            assert!(app.tunnel_ui.blocks_quit());
+            let _ = click(&ctx, &mut app, size, &f, "Connection controls");
+            assert_eq!(app.workspace, ConnectWorkspace::Connection);
+            assert!(app.tunnel_ui.blocks_quit());
+            scroll_to_control(&ctx, &mut app, size, "Disconnect");
+        }
     }
 }

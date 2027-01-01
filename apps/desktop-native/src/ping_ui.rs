@@ -8,6 +8,19 @@ use crate::{
 use eframe::egui::{self, RichText};
 use routerune_desktop_native::ping_compare::{self, RoundIssue, RoundQuality, Stats, Verdict};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CompareJump {
+    Top,
+    Entry,
+    Review,
+    History,
+}
+
+fn jump_to(response: &egui::Response) {
+    response.request_focus();
+    response.scroll_to_me_animation(Some(egui::Align::TOP), egui::style::ScrollAnimation::none());
+}
+
 #[derive(Default)]
 pub struct PingUi {
     region: String,
@@ -21,6 +34,7 @@ pub struct PingUi {
     guided: GuidedUi,
     csv_import: CsvImportUi,
     capture_applied: bool,
+    jump: Option<CompareJump>,
 }
 
 fn round(ui: &mut egui::Ui, label: &str, raw: &mut String) -> bool {
@@ -100,6 +114,27 @@ impl PingUi {
     pub(crate) fn fixture_draft_values(&self) -> (&str, &str) {
         (&self.region, &self.before)
     }
+    #[cfg(all(test, not(feature = "tray")))]
+    pub(crate) fn fixture_navigation_draft(&mut self, flagged: bool) {
+        self.region = "Synthetic navigation comparison".into();
+        self.before = ["80"; 10].join(" ");
+        self.tunnel = ["60"; 10].join(" ");
+        self.after = ["82"; 10].join(" ");
+        self.disconnected = true;
+        self.comparable = !flagged;
+        if flagged {
+            self.quality.mark(1, RoundIssue::Interrupted);
+        }
+    }
+    #[cfg(all(test, not(feature = "tray")))]
+    pub(crate) fn fixture_navigation_state(&self) -> (bool, bool, bool, bool) {
+        (
+            self.comparable,
+            self.disconnected,
+            self.quality.blocked(),
+            self.journal.fixture_loaded(),
+        )
+    }
     fn apply_capture(&mut self, [before, tunnel, after]: [String; 3]) {
         self.before = before;
         self.tunnel = tunnel;
@@ -113,19 +148,62 @@ impl PingUi {
         self.csv_import.invalidate_replace();
         self.capture_applied = true;
     }
+    /// Sticky workspace navigation only. Never opens history or changes
+    /// draft contents, comparison consent, or connection state.
+    pub(crate) fn navigation_menu(&mut self, ui: &mut egui::Ui) {
+        let options = [
+            (CompareJump::Entry, egui::Key::Num4, "Entry · Alt+4"),
+            (CompareJump::Review, egui::Key::Num5, "Review · Alt+5"),
+            (
+                CompareJump::History,
+                egui::Key::Num6,
+                "Saved comparisons · Alt+6",
+            ),
+            (CompareJump::Top, egui::Key::Num7, "Return to top · Alt+7"),
+        ];
+        for (target, key, _) in options {
+            if ui.input_mut(|input| input.consume_key(egui::Modifiers::ALT, key)) {
+                self.jump = Some(target);
+            }
+        }
+        ui.menu_button("Jump", |ui| {
+            ui.label(RichText::new("Compare sections").strong());
+            for (target, _, label) in options {
+                if ui.button(label).clicked() {
+                    self.jump = Some(target);
+                    ui.close_menu();
+                }
+            }
+        })
+        .response
+        .on_hover_text("Jump to a Compare section · Alt+4/5/6/7");
+    }
     pub fn render(&mut self, ui: &mut egui::Ui) {
-        ui.label(
-            RichText::new("Compare actual in-game samples")
-                .strong()
-                .size(16.0),
+        let target = self.jump.take();
+        let top = ui.add(
+            egui::Label::new(
+                RichText::new("Compare actual in-game samples")
+                    .strong()
+                    .size(16.0),
+            )
+            .sense(egui::Sense::focusable_noninteractive()),
         );
+        if target == Some(CompareJump::Top) {
+            jump_to(&top);
+        }
         ui.label(RichText::new("Direct → tunnel → direct. Manual entry only; no game traffic is generated or inspected.").small().color(MUTED));
         ui.collapsing("How to measure safely", |ui| {
             ui.hyperlink_to("Riot connectivity guidance (VPNs may cause issues)", "https://support.riotgames.com/en-us/league-of-legends/connectivity/basic-connections-troubleshooting-guide");
             ui.label("For LoL, use a supported Windows/macOS client. Ctrl+F shows ping. Riot recommends avoiding VPNs. If you independently choose an authorized comparison, use non-ranked custom sessions and never switch routes during a match.");
             ui.label("Record 10–60 readings at the same interval (e.g. every 5s). Keep the same game, region, mode and count. Real server instances may differ.");
         });
-        ui.label(RichText::new("GAME & REGION").small().strong().color(MUTED));
+        let entry = ui.add(
+            egui::Label::new(RichText::new("GAME & REGION").small().strong().color(MUTED))
+                .sense(egui::Sense::focusable_noninteractive()),
+        );
+        if target == Some(CompareJump::Entry) {
+            jump_to(&entry);
+        }
         if ui
             .add(
                 egui::TextEdit::singleline(&mut self.region)
@@ -180,6 +258,18 @@ impl PingUi {
                     .small()
                     .color(WARN),
             );
+        }
+        let review = ui.add(
+            egui::Label::new(
+                RichText::new("REVIEW COMPARISON")
+                    .small()
+                    .strong()
+                    .color(MUTED),
+            )
+            .sense(egui::Sense::focusable_noninteractive()),
+        );
+        if target == Some(CompareJump::Review) {
+            jump_to(&review);
         }
         let names = ["Direct before", "Tunnel", "Direct after"];
         ui.collapsing("Round quality checklist", |ui| {
@@ -344,7 +434,10 @@ impl PingUi {
             self.csv_import.invalidate_replace();
             self.capture_applied = false;
         }
-        self.journal.history(ui);
+        let history = self.journal.history(ui);
+        if target == Some(CompareJump::History) {
+            jump_to(&history);
+        }
     }
 }
 

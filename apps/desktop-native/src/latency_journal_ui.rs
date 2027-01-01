@@ -27,6 +27,10 @@ pub struct JournalUi {
     test_store: Option<Journal>,
 }
 impl JournalUi {
+    #[cfg(all(test, not(feature = "tray")))]
+    pub(crate) fn fixture_loaded(&self) -> bool {
+        self.loaded
+    }
     #[cfg(test)]
     pub(crate) fn fixture_mark_saved(&mut self) {
         self.saved_current = true;
@@ -281,8 +285,8 @@ impl JournalUi {
             })
             .collect()
     }
-    pub fn history(&mut self, ui: &mut egui::Ui) {
-        ui.collapsing("Saved local comparisons", |ui| {
+    pub fn history(&mut self, ui: &mut egui::Ui) -> egui::Response {
+        let history = ui.collapsing("Saved local comparisons", |ui| {
             ui.label(RichText::new("Optional device-only journal · no account, sync or telemetry. Copy uses your clipboard; share only if you choose.").small().color(MUTED));
             if ui.button(if self.loaded { "Refresh saved history" } else { "Load saved history" }).clicked() {
                 match self.store().and_then(|journal| journal.load()) {
@@ -394,6 +398,7 @@ impl JournalUi {
         if !self.notice.is_empty() {
             ui.label(RichText::new(&self.notice).small().color(MUTED));
         }
+        history.header_response
     }
 }
 
