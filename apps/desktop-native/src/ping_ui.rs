@@ -60,6 +60,15 @@ fn metric(ui: &mut egui::Ui, title: &str, value: Stats) {
 }
 
 impl PingUi {
+    #[cfg(all(test, not(feature = "tray")))]
+    pub(crate) fn fixture_draft(&mut self, label: &str) {
+        self.region = label.to_owned();
+        self.before = "71 72 73".into();
+    }
+    #[cfg(all(test, not(feature = "tray")))]
+    pub(crate) fn fixture_draft_values(&self) -> (&str, &str) {
+        (&self.region, &self.before)
+    }
     fn apply_capture(&mut self, [before, tunnel, after]: [String; 3]) {
         self.before = before;
         self.tunnel = tunnel;
