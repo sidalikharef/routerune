@@ -98,6 +98,60 @@ impl ObservationSequence {
     }
 }
 
+/// User-marked quality issues; absence of a flag is not evidence of quality.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RoundIssue {
+    #[default]
+    Unmarked,
+    Interrupted,
+    ConditionsChanged,
+}
+impl RoundIssue {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Unmarked => "Not marked",
+            Self::Interrupted => "Interrupted / incomplete",
+            Self::ConditionsChanged => "Conditions changed",
+        }
+    }
+}
+
+/// Volatile quality markings are deliberately not serializable, not part of
+/// the saved aggregate journal, and never inferred from RTT values.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RoundQuality {
+    issues: [RoundIssue; 3],
+}
+impl RoundQuality {
+    pub fn issues(&self) -> [RoundIssue; 3] {
+        self.issues
+    }
+    pub fn mark(&mut self, round: usize, issue: RoundIssue) -> bool {
+        let Some(current) = self.issues.get_mut(round) else {
+            return false;
+        };
+        let changed = *current != issue;
+        *current = issue;
+        changed
+    }
+    pub fn blocked(&self) -> bool {
+        self.issues
+            .iter()
+            .any(|issue| *issue != RoundIssue::Unmarked)
+    }
+    pub fn compare(
+        &self,
+        rounds: [&str; 3],
+        comparable: bool,
+        disconnected: bool,
+    ) -> Result<Comparison, &'static str> {
+        if self.blocked() {
+            return Err("Review or replace flagged rounds before comparing.");
+        }
+        compare(rounds[0], rounds[1], rounds[2], comparable, disconnected)
+    }
+}
+
 pub fn compare(
     before: &str,
     tunnel: &str,
@@ -249,5 +303,37 @@ mod tests {
         assert_eq!(seq.rounds()[0][59], 60);
         assert!(ObservationSequence::from_confirmed([&sixty_one; 3], true).is_err());
         assert!(ObservationSequence::from_confirmed([a, &"1 ".repeat(1025), &c], true).is_err());
+    }
+    #[test]
+    fn quality_flags_fail_closed_for_every_round_without_loosening_consent_or_caution() {
+        let a = values(80);
+        let b = values(60);
+        let c = values(82);
+        let rounds = [&a[..], &b[..], &c[..]];
+        let mut quality = RoundQuality::default();
+        assert!(!quality.blocked());
+        assert!(quality.compare(rounds, false, false).is_err());
+        assert_eq!(
+            quality.compare(rounds, true, false).unwrap().verdict,
+            Verdict::LowerInThisSample
+        );
+        for round in 0..3 {
+            for issue in [RoundIssue::Interrupted, RoundIssue::ConditionsChanged] {
+                assert!(quality.mark(round, issue));
+                assert!(quality.blocked());
+                assert!(quality.compare(rounds, true, false).is_err());
+                assert!(quality.compare(rounds, true, true).is_err());
+                assert!(!quality.mark(round, issue));
+                assert!(quality.mark(round, RoundIssue::Unmarked));
+                assert!(!quality.blocked());
+                assert!(quality.compare(rounds, false, false).is_err());
+                assert_eq!(
+                    quality.compare(rounds, true, true).unwrap().verdict,
+                    Verdict::ConnectionProblem
+                );
+            }
+        }
+        assert!(!quality.mark(3, RoundIssue::Interrupted));
+        assert!(!quality.blocked());
     }
 }

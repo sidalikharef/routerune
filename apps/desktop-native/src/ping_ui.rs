@@ -6,7 +6,7 @@ use crate::{
     CARD, MINT, MUTED, PAPER, WARN,
 };
 use eframe::egui::{self, RichText};
-use routerune_desktop_native::ping_compare::{self, Stats, Verdict};
+use routerune_desktop_native::ping_compare::{self, RoundIssue, RoundQuality, Stats, Verdict};
 
 #[derive(Default)]
 pub struct PingUi {
@@ -16,6 +16,7 @@ pub struct PingUi {
     after: String,
     comparable: bool,
     disconnected: bool,
+    quality: RoundQuality,
     journal: JournalUi,
     guided: GuidedUi,
     csv_import: CsvImportUi,
@@ -66,6 +67,7 @@ impl PingUi {
     pub(crate) fn has_unsaved_work(&self) -> bool {
         let current = !self.journal.current_saved()
             && (self.disconnected
+                || self.quality.blocked()
                 || [&self.region, &self.before, &self.tunnel, &self.after]
                     .iter()
                     .any(|value| !value.trim().is_empty()));
@@ -81,6 +83,7 @@ impl PingUi {
         self.after.clear();
         self.comparable = false;
         self.disconnected = false;
+        self.quality = RoundQuality::default();
         self.capture_applied = false;
         self.journal.reset_current();
         self.journal.discard_pending_paste();
@@ -102,7 +105,8 @@ impl PingUi {
         self.tunnel = tunnel;
         self.after = after;
         // Capturing values never constitutes authorization or comparability.
-        // The existing connection-problem flag remains conservative.
+        // Existing connection-problem and round-quality flags remain
+        // conservative until the user explicitly rechecks or clears them.
         self.comparable = false;
         self.journal.reset_current();
         self.guided.invalidate_replace();
@@ -169,7 +173,7 @@ impl PingUi {
             .map(|raw| ping_compare::stats(raw).map(|stats| stats.count));
         let individually_ready = counts.iter().all(Result::is_ok);
         let equal_counts = individually_ready && counts[0] == counts[1] && counts[1] == counts[2];
-        let rounds_ready = !self.region.trim().is_empty() && equal_counts;
+        let measurements_ready = !self.region.trim().is_empty() && equal_counts;
         if individually_ready && !equal_counts {
             ui.label(
                 RichText::new("Use the same number of samples in every round before confirming.")
@@ -177,6 +181,51 @@ impl PingUi {
                     .color(WARN),
             );
         }
+        let names = ["Direct before", "Tunnel", "Direct after"];
+        ui.collapsing("Round quality checklist", |ui| {
+            ui.label(RichText::new("Before confirming, review the same game, region, mode, sample count, interval and similar network conditions. Flag a round that was interrupted or taken under changed conditions. An unmarked round is not proof of comparable conditions.").small().color(MUTED));
+            for (index, (name, current)) in names.into_iter().zip(self.quality.issues()).enumerate() {
+                let mut next = current;
+                egui::ComboBox::from_id_salt(("manual-round-quality", index))
+                    .width((ui.available_width() - 22.0).max(80.0))
+                    .selected_text(format!("{name}: {}", current.label()))
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut next, RoundIssue::Interrupted, "Interrupted / incomplete");
+                        ui.selectable_value(&mut next, RoundIssue::ConditionsChanged, "Conditions changed");
+                        if current != RoundIssue::Unmarked {
+                            ui.selectable_value(&mut next, RoundIssue::Unmarked, "Clear flag after recheck");
+                        }
+                    });
+                if self.quality.mark(index, next) {
+                    self.comparable = false;
+                    self.journal.changed();
+                    self.guided.invalidate_replace();
+                    self.csv_import.invalidate_replace();
+                }
+            }
+            ui.label(RichText::new("Replace or recheck flagged readings before clearing their flags. Editing or importing readings never clears flags automatically.").small().color(MUTED));
+        });
+        let quality_blocked = self.quality.blocked();
+        if quality_blocked {
+            // A marked round is never eligible even if an old confirmation
+            // somehow survives a prior frame or draft mutation.
+            self.comparable = false;
+            ui.label(
+                RichText::new("Comparison paused: review flagged rounds.")
+                    .strong()
+                    .color(WARN),
+            );
+            for (name, issue) in names.into_iter().zip(self.quality.issues()) {
+                if issue != RoundIssue::Unmarked {
+                    ui.label(
+                        RichText::new(format!("{name}: {}", issue.label()))
+                            .small()
+                            .color(WARN),
+                    );
+                }
+            }
+        }
+        let rounds_ready = measurements_ready && !quality_blocked;
         ui.add_enabled_ui(rounds_ready, |ui| {
             if ui
                 .checkbox(
@@ -207,10 +256,8 @@ impl PingUi {
         }
 
         if rounds_ready {
-            match ping_compare::compare(
-                &self.before,
-                &self.tunnel,
-                &self.after,
+            match self.quality.compare(
+                [&self.before, &self.tunnel, &self.after],
                 self.comparable,
                 self.disconnected,
             ) {
@@ -273,7 +320,7 @@ impl PingUi {
                     ui.label(RichText::new(e).small().color(WARN));
                 }
             }
-        } else {
+        } else if !quality_blocked {
             ui.label(
                 RichText::new(
                     "Complete the game/region and all three measurement rounds to compare.",
@@ -291,6 +338,7 @@ impl PingUi {
             self.after.clear();
             self.comparable = false;
             self.disconnected = false;
+            self.quality = RoundQuality::default();
             self.journal.reset_current();
             self.guided.invalidate_replace();
             self.csv_import.invalidate_replace();
@@ -415,5 +463,126 @@ mod tests {
         assert!(ui.has_unsaved_work());
         ui.discard_session_work();
         assert!(!ui.has_unsaved_work());
+    }
+    #[test]
+    fn actual_round_quality_controls_pause_comparison_and_require_new_confirmation() {
+        for width in [260.0, 340.0, 390.0] {
+            let ctx = egui::Context::default();
+            let samples = ["80"; 10].join(" ");
+            let mut model = PingUi {
+                region: "synthetic comparison".into(),
+                before: samples.clone(),
+                tunnel: ["60"; 10].join(" "),
+                after: samples.clone(),
+                comparable: true,
+                disconnected: true,
+                ..Default::default()
+            };
+            let mut time = 0.0;
+            let mut draw = |model: &mut PingUi, events: Vec<egui::Event>| {
+                time += 0.3;
+                ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(width, 2200.0),
+                        )),
+                        time: Some(time),
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| model.render(ui));
+                    },
+                )
+            };
+            fn find(f: &egui::FullOutput, label: &str) -> Option<egui::Pos2> {
+                fn shape(s: &egui::Shape, label: &str) -> Option<egui::Pos2> {
+                    match s {
+                        egui::Shape::Text(t) if t.galley.text() == label => {
+                            Some(t.pos + t.galley.rect.center().to_vec2())
+                        }
+                        egui::Shape::Vec(items) => items.iter().find_map(|s| shape(s, label)),
+                        _ => None,
+                    }
+                }
+                f.shapes.iter().find_map(|s| shape(&s.shape, label))
+            }
+            let _ = draw(&mut model, vec![]);
+            let f = draw(&mut model, vec![]);
+            assert!(find(&f, "Save locally").is_some());
+            let mut click = |model: &mut PingUi, f: &egui::FullOutput, label: &str| {
+                let pos = find(f, label).unwrap_or_else(|| panic!("Missing {label}"));
+                assert!(
+                    pos.x > 0.0 && pos.x < width,
+                    "{label} outside width {width}: {pos:?}"
+                );
+
+                let event = |pressed| egui::Event::PointerButton {
+                    pos,
+                    pressed,
+                    button: egui::PointerButton::Primary,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                let _ = draw(model, vec![egui::Event::PointerMoved(pos), event(true)]);
+                let _ = draw(model, vec![event(false)]);
+                draw(model, vec![])
+            };
+            let f = click(&mut model, &f, "Round quality checklist");
+            let f = click(&mut model, &f, "Tunnel: Not marked");
+            let f = click(&mut model, &f, "Interrupted / incomplete");
+            assert!(model.quality.blocked() && !model.comparable && model.disconnected);
+            assert_eq!(model.quality.issues()[1], RoundIssue::Interrupted);
+            assert!(find(&f, "Comparison paused: review flagged rounds.").is_some());
+            assert!(find(
+                &f,
+                "Stop tunnel testing and keep direct if the connection fails."
+            )
+            .is_some());
+            assert!(
+                find(&f, "Save locally").is_none()
+                    && find(&f, "Current observation sequence").is_none()
+                    && find(&f, "Copy redacted report").is_none()
+            );
+            let f = click(&mut model, &f, "Direct after: Not marked");
+            let f = click(&mut model, &f, "Conditions changed");
+            assert_eq!(model.quality.issues()[2], RoundIssue::ConditionsChanged);
+            // Applying guided/CSV readings must not silently clear flags/caution.
+            model.apply_capture([samples.clone(), ["65"; 10].join(" "), samples.clone()]);
+            assert!(model.quality.blocked() && !model.comparable && model.disconnected);
+            let f = click(&mut model, &f, "Tunnel: Interrupted / incomplete");
+            let f = click(&mut model, &f, "Clear flag after recheck");
+            assert!(model.quality.blocked() && !model.comparable);
+            assert!(find(&f, "Save locally").is_none());
+            let f = click(&mut model, &f, "Direct after: Conditions changed");
+            let f = click(&mut model, &f, "Clear flag after recheck");
+            assert!(!model.quality.blocked() && !model.comparable);
+            assert!(find(&f, "Save locally").is_none());
+            let f = click(
+                &mut model,
+                &f,
+                "Same game, region, mode, interval and similar network conditions.",
+            );
+            assert!(model.comparable && model.disconnected);
+            assert!(find(&f, "Connection problem").is_some() && find(&f, "Save locally").is_some());
+            let f = click(&mut model, &f, "Direct before: Not marked");
+            let f = click(&mut model, &f, "Conditions changed");
+            assert!(model.quality.blocked() && model.has_unsaved_work());
+            let _ = click(&mut model, &f, "Clear current comparison");
+            assert!(!model.quality.blocked() && !model.has_unsaved_work());
+        }
+    }
+
+    #[test]
+    fn incomplete_flagged_round_remains_obvious_and_discard_clears_only_current_draft() {
+        let mut model = PingUi::default();
+        model.quality.mark(0, RoundIssue::Interrupted);
+        assert!(model.has_unsaved_work());
+        let text = painted(&mut model);
+        assert!(text.contains("Comparison paused: review flagged rounds."));
+        assert!(text.contains("Direct before: Interrupted / incomplete"));
+        assert!(!text.contains("Save locally") && !text.contains("Current observation sequence"));
+        model.discard_session_work();
+        assert!(!model.has_unsaved_work() && !model.quality.blocked());
     }
 }
