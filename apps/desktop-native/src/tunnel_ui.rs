@@ -63,6 +63,18 @@ impl Default for TunnelUi {
     }
 }
 impl TunnelUi {
+    /// Replacement or revocation of previously imported planner authorization
+    /// is blocked while OS state is unknown, transitioning or active.
+    pub fn authorization_changes_locked(&self) -> bool {
+        self.authorization_changes_locked_at(Instant::now())
+    }
+    fn authorization_changes_locked_at(&self, now: Instant) -> bool {
+        cfg!(any(target_os = "linux", target_os = "windows"))
+            && (self.busy
+                || self.owned.is_some()
+                || self.discovery.as_ref().is_none_or(|d| d.conflicting_tunnel)
+                || !self.diagnostics.recent_non_conflicting_scan(now, 60))
+    }
     pub fn blocks_quit(&self) -> bool {
         self.owned.is_some()
     }
@@ -700,6 +712,36 @@ mod tests {
         assert!(text.contains("2 profile(s) excluded"), "{text}");
         assert!(text.contains("Detailed "), "{text}");
         assert!(!ui.can_connect());
+    }
+
+    #[test]
+    fn authorization_changes_require_recent_nonconflicting_idle_observation() {
+        if !cfg!(any(target_os = "linux", target_os = "windows")) {
+            return;
+        }
+        let mut ui = TunnelUi::default();
+        let now = Instant::now();
+        assert!(ui.authorization_changes_locked_at(now));
+        let idle = Discovery {
+            profiles: vec![],
+            excluded_profiles: 0,
+            conflicting_tunnel: false,
+        };
+        ui.diagnostics.finished_scan(Some(&idle), now);
+        ui.discovery = Some(idle);
+        assert!(!ui.authorization_changes_locked_at(now));
+        assert!(ui.authorization_changes_locked_at(now + Duration::from_secs(61)));
+        ui.busy = true;
+        assert!(ui.authorization_changes_locked_at(now));
+        ui.busy = false;
+        ui.owned = Some("fixture".into());
+        ui.state = State::Unknown;
+        assert!(ui.authorization_changes_locked_at(now));
+        ui.owned = None;
+        ui.discovery.as_mut().unwrap().conflicting_tunnel = true;
+        assert!(ui.authorization_changes_locked_at(now));
+        ui.discovery = None;
+        assert!(ui.authorization_changes_locked_at(now));
     }
 
     #[test]

@@ -205,10 +205,13 @@ impl App {
                     .color(MUTED),
             );
         });
-        if self
-            .relay_ui
-            .render(ui, &mut self.relay_id, &mut self.config, self.busy)
-        {
+        if self.relay_ui.render(
+            ui,
+            &mut self.relay_id,
+            &mut self.config,
+            self.busy,
+            self.tunnel_ui.authorization_changes_locked(),
+        ) {
             self.result = None;
             self.notice.clear();
         }

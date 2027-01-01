@@ -75,6 +75,73 @@ fn private_probe(addr: SocketAddr) -> bool {
         }
     }
 }
+/// A validated metadata row, not authorization to use the relay.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ManifestRow {
+    pub line: usize,
+    pub relay: Relay,
+}
+/// Fixed rejection category and source line; never echoes the input.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ManifestError {
+    pub line: Option<usize>,
+    pub reason: DirectoryError,
+}
+/// Strict offline syntactic validation shared by staging and authorized import.
+/// No approvals, network traffic, filesystem reads or route changes.
+pub fn validate_manifest(manifest: &str) -> Result<Vec<ManifestRow>, ManifestError> {
+    if manifest.len() > 64 * 1024 {
+        return Err(ManifestError {
+            line: None,
+            reason: DirectoryError::TooManyEntries,
+        });
+    }
+    let mut ids = HashSet::new();
+    let mut profiles = HashSet::new();
+    let mut entries = Vec::new();
+    for (index, line) in manifest.lines().enumerate() {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let error = |reason| ManifestError {
+            line: Some(index + 1),
+            reason,
+        };
+        let fields: Vec<_> = line.split('\t').collect();
+        if fields.len() != 5 || line.len() > 512 || entries.len() >= 64 {
+            return Err(error(DirectoryError::InvalidLine));
+        }
+        let (id, provider, region, probe, profile) =
+            (fields[0], fields[1], fields[2], fields[3], fields[4]);
+        if ![id, provider, profile].iter().all(|s| slug(s)) {
+            return Err(error(DirectoryError::InvalidIdentifier));
+        }
+        let region = Region::parse(region).ok_or_else(|| error(DirectoryError::InvalidRegion))?;
+        let addr: SocketAddr = probe
+            .parse()
+            .map_err(|_| error(DirectoryError::InvalidEndpoint))?;
+        if !private_probe(addr) {
+            return Err(error(DirectoryError::InvalidEndpoint));
+        }
+        if !ids.insert(id.to_string()) {
+            return Err(error(DirectoryError::DuplicateId));
+        }
+        if !profiles.insert(profile.to_string()) {
+            return Err(error(DirectoryError::DuplicateProfile));
+        }
+        entries.push(ManifestRow {
+            line: index + 1,
+            relay: Relay {
+                id: id.to_string(),
+                provider: provider.to_string(),
+                region,
+                probe: addr,
+                profile: profile.to_string(),
+            },
+        });
+    }
+    Ok(entries)
+}
 /// Tab-separated local manifest, with exact approved entries matched against
 /// independent operator approvals. Bundled examples are rejected by design.
 /// Empty directories produce direct-only selection.
@@ -84,44 +151,13 @@ pub struct Directory {
 }
 impl Directory {
     pub fn import_local(manifest: &str, approvals: &[Approval]) -> Result<Self, DirectoryError> {
-        if manifest.len() > 64 * 1024 || approvals.len() > 64 {
+        if approvals.len() > 64 {
             return Err(DirectoryError::TooManyEntries);
         }
-        let mut ids = HashSet::new();
-        let mut profiles = HashSet::new();
+        let rows = validate_manifest(manifest).map_err(|e| e.reason)?;
         let mut entries = Vec::new();
-        for line in manifest.lines() {
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            let fields: Vec<_> = line.split('\t').collect();
-            if fields.len() != 5 || line.len() > 512 || entries.len() >= 64 {
-                return Err(DirectoryError::InvalidLine);
-            }
-            let (id, provider, region, probe, profile) =
-                (fields[0], fields[1], fields[2], fields[3], fields[4]);
-            if ![id, provider, profile].iter().all(|s| slug(s)) {
-                return Err(DirectoryError::InvalidIdentifier);
-            }
-            let region = Region::parse(region).ok_or(DirectoryError::InvalidRegion)?;
-            let addr: SocketAddr = probe.parse().map_err(|_| DirectoryError::InvalidEndpoint)?;
-            if !private_probe(addr) {
-                return Err(DirectoryError::InvalidEndpoint);
-            }
-            if !ids.insert(id.to_string()) {
-                return Err(DirectoryError::DuplicateId);
-            }
-            if !profiles.insert(profile.to_string()) {
-                return Err(DirectoryError::DuplicateProfile);
-            }
-            let relay = Relay {
-                id: id.to_string(),
-                provider: provider.to_string(),
-                region,
-                probe: addr,
-                profile: profile.to_string(),
-            };
-            let mut matches = approvals.iter().filter(|a| a.relay == relay);
+        for row in rows {
+            let mut matches = approvals.iter().filter(|a| a.relay == row.relay);
             let approved = matches.next().ok_or(DirectoryError::UnapprovedEntry)?;
             if matches.next().is_some() {
                 return Err(DirectoryError::UnapprovedEntry);
@@ -507,6 +543,72 @@ mod tests {
             Directory::import_local("a\toperator\tparis\t10.1.2.3:19090\t../../etc", &[approved])
                 .unwrap_err(),
             DirectoryError::InvalidIdentifier
+        );
+    }
+    #[test]
+    fn shared_manifest_validation_rejects_duplicates_before_authorization() {
+        let first = "a\toperator\tparis\t10.1.2.3:19090\tprofile-a";
+        let duplicate_id =
+            format!("# review\n{first}\na\toperator\tparis\t10.1.2.4:19090\tprofile-b");
+        let duplicate_profile = format!("{first}\nb\toperator\tparis\t10.1.2.4:19090\tprofile-a");
+        for (manifest, line, reason) in [
+            (duplicate_id, 3, DirectoryError::DuplicateId),
+            (duplicate_profile, 2, DirectoryError::DuplicateProfile),
+            (
+                format!("{first}\nwith-private-unexpected-text"),
+                2,
+                DirectoryError::InvalidLine,
+            ),
+            (
+                format!("{first}\nb\toperator\tunknown\t10.1.2.4:19090\tprofile-b"),
+                2,
+                DirectoryError::InvalidRegion,
+            ),
+            (
+                format!("{first}\nb\toperator\tparis\t192.0.2.1:19090\tprofile-b"),
+                2,
+                DirectoryError::InvalidEndpoint,
+            ),
+        ] {
+            let error = validate_manifest(&manifest).unwrap_err();
+            assert_eq!(
+                error,
+                ManifestError {
+                    line: Some(line),
+                    reason: reason.clone()
+                }
+            );
+            assert_eq!(Directory::import_local(&manifest, &[]).unwrap_err(), reason);
+            assert!(!format!("{error:?}").contains("private-unexpected"));
+        }
+        let manifest =
+            format!("# comment\n\n{first}\nb\toperator\tmarseille\t10.1.2.4:19090\tprofile-b");
+        let rows = validate_manifest(&manifest).unwrap();
+        assert_eq!(rows.iter().map(|r| r.line).collect::<Vec<_>>(), vec![3, 4]);
+        assert_eq!(
+            Directory::import_local(&manifest, &[]).unwrap_err(),
+            DirectoryError::UnapprovedEntry
+        );
+        let approvals: Vec<_> = rows
+            .iter()
+            .map(|r| Approval {
+                relay: r.relay.clone(),
+                game_ids: vec!["cs2".into()],
+            })
+            .collect();
+        assert_eq!(
+            Directory::import_local(&manifest, &approvals)
+                .unwrap()
+                .relays_for("cs2")
+                .count(),
+            2
+        );
+        assert_eq!(
+            validate_manifest(&"x".repeat(65537)).unwrap_err(),
+            ManifestError {
+                line: None,
+                reason: DirectoryError::TooManyEntries
+            }
         );
     }
     #[test]
