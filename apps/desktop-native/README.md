@@ -87,6 +87,26 @@ or over-capacity imports fail closed; existing history remains unchanged.
 The 30-record cap still applies, and no trend or comparable historical
 conditions are inferred from imported records.
 
+### Verify which build is running
+
+Open **Contact us → Build details** for the package version, target OS/architecture,
+build mode and embedded full checkout revision (short form displayed; **Copy
+build details** gives the entire allowlisted JSON). A local build without an
+explicit valid compile-time revision honestly reports unknown. It is not a
+signature, connectivity check, or hostname/device identifier.
+
+The binary also supports a metadata-only command before any GUI, tray or network
+initialization:
+
+    ./routerune-desktop --build-info
+
+On Windows use the .exe binary with the same argument and capture stdout
+from a parent process. The hosted preview workflow embeds its exact checked-out
+Git SHA during compilation, invokes the staged binary with this argument and
+compares its JSON to the package sidecar and exact checkout before uploading the
+unsigned CI artifact. Still verify SHA256SUMS; the metadata does not establish
+code signing or runtime authenticity by itself.
+
 ## Build and test
 
 Use Rust stable and Cargo. From this directory:

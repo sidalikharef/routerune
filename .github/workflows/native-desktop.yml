@@ -56,8 +56,9 @@ jobs:
         run: cargo +stable test --locked --no-default-features --features gui
       - name: Native UI and tray check
         run: cargo +stable check --locked
-      - name: Build release preview (not a connected tunnel)
-        run: cargo +stable build --locked --release
+      - name: Build release preview with exact checkout identity (not a connected tunnel)
+        shell: bash
+        run: ROUTERUNE_BUILD_REVISION="$(git rev-parse HEAD)" cargo +stable build --locked --release
       - name: Stage unsigned native preview with exact revision and SHA256SUMS
         shell: bash
         run: |
@@ -66,6 +67,7 @@ jobs:
             --platform "${{ matrix.platform }}" \
             --revision "$(git rev-parse HEAD)" \
             --output "dist/${{ matrix.artifact }}"
+          python packaging/verify_build_info.py --bundle "dist/${{ matrix.artifact }}" --revision "$(git rev-parse HEAD)" --platform "${{ matrix.platform }}"
           cd "dist/${{ matrix.artifact }}"
           sha256sum -c SHA256SUMS
       - uses: actions/upload-artifact@v4
