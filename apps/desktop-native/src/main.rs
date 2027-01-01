@@ -47,7 +47,10 @@ enum Event {
         generation: u64,
         result: Result<Plan, String>,
     },
-    Release(Result<(), String>),
+    Release {
+        generation: u64,
+        result: Result<(), String>,
+    },
     Open,
     Quit,
     TrayReady(bool),
@@ -88,6 +91,10 @@ struct CompletedPreview {
     plan: Plan,
     observed_at: Instant,
 }
+struct PendingRelease {
+    generation: u64,
+    email: String,
+}
 struct App {
     tab: Tab,
     workspace: ConnectWorkspace,
@@ -108,7 +115,8 @@ struct App {
     preview_generation: u64,
     notice: String,
     release_notice: String,
-    mail_busy: bool,
+    pending_release: Option<PendingRelease>,
+    release_generation: u64,
     tx: Sender<Event>,
     rx: Receiver<Event>,
     tray_ready: bool,
@@ -210,7 +218,8 @@ impl App {
             preview_generation: 0,
             notice: String::new(),
             release_notice: String::new(),
-            mail_busy: false,
+            pending_release: None,
+            release_generation: 0,
             tx,
             rx,
             tray_ready,
@@ -484,6 +493,61 @@ impl App {
             ctx.request_repaint_after(Duration::from_secs(1));
         }
     }
+    fn begin_release(&mut self) -> Option<(u64, String, String)> {
+        if self.pending_release.is_some()
+            || !self.consent
+            || !routerune_desktop_native::valid_email(&self.email)
+        {
+            return None;
+        }
+        let origin = self.release_origin.clone()?;
+        routerune_desktop_native::subscription_url(&origin).ok()?;
+        let generation = self.release_generation.checked_add(1)?;
+        self.release_generation = generation;
+        let email = self.email.clone();
+        self.pending_release = Some(PendingRelease {
+            generation,
+            email: email.clone(),
+        });
+        self.release_notice = "Sending the reviewed opt-in request…".into();
+        Some((generation, origin, email))
+    }
+
+    fn finish_release(&mut self, generation: u64, result: Result<(), String>) {
+        if !self
+            .pending_release
+            .as_ref()
+            .is_some_and(|pending| pending.generation == generation)
+        {
+            return;
+        }
+        let pending = self
+            .pending_release
+            .take()
+            .expect("matching pending generation");
+        match result {
+            Ok(()) => {
+                // A response may only consume the exact submitted review.
+                // Never clear a different draft or imply confirmed enrollment.
+                if self.email == pending.email && self.consent {
+                    self.email.clear();
+                    self.consent = false;
+                    self.release_notice =
+                        "Request accepted. Check your email; not subscribed until confirmed."
+                            .into();
+                } else {
+                    self.release_notice =
+                        "Previous request accepted; current draft unchanged. Not subscribed until confirmed.".into();
+                }
+            }
+            Err(_) => {
+                self.release_notice =
+                    "No request acceptance or enrollment confirmed. Review and retry if desired."
+                        .into();
+            }
+        }
+    }
+
     fn updates(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.label(
             RichText::new("Optional release updates")
@@ -493,18 +557,27 @@ impl App {
         ui.label("RouteRune is free to connect. No email or account is required.");
         ui.label("Receive release notices by email. You must confirm the link sent to you; unsubscribe anytime.");
         ui.label("Email");
-        ui.add(egui::TextEdit::singleline(&mut self.email).hint_text("you@example.org"));
-        ui.checkbox(&mut self.consent, "I consent to optional release emails.");
+        let pending = self.pending_release.is_some();
+        let edit = ui.add_enabled(
+            !pending,
+            egui::TextEdit::singleline(&mut self.email).hint_text("you@example.org"),
+        );
+        let consent = ui.add_enabled(
+            !pending,
+            egui::Checkbox::new(&mut self.consent, "I consent to optional release emails."),
+        );
+        if !pending && (edit.changed() || consent.changed()) {
+            self.release_notice.clear();
+        }
         let configured = self
             .release_origin
             .as_deref()
             .is_some_and(|origin| routerune_desktop_native::subscription_url(origin).is_ok());
         if configured {
             ui.label(
-                RichText::new(format!(
-                    "Release service: {}",
-                    self.release_origin.as_deref().unwrap_or("")
-                ))
+                RichText::new(
+                    "Release service configured. Sending requires your explicit consent.",
+                )
                 .small()
                 .color(MUTED),
             );
@@ -518,24 +591,26 @@ impl App {
         let enabled = configured
             && self.consent
             && routerune_desktop_native::valid_email(&self.email)
-            && !self.mail_busy;
+            && !pending;
         if ui
             .add_enabled(enabled, egui::Button::new("Request confirmation"))
             .clicked()
         {
-            let origin = self.release_origin.clone().unwrap();
-            let email = self.email.clone();
-            let tx = self.tx.clone();
-            let ctx = ctx.clone();
-            self.mail_busy = true;
-            self.release_notice = "Sending opt-in request…".into();
-            thread::spawn(move || {
-                notify(
-                    &ctx,
-                    &tx,
-                    Event::Release(routerune_desktop_native::subscribe(&origin, &email, true)),
-                )
-            });
+            if let Some((generation, origin, email)) = self.begin_release() {
+                let tx = self.tx.clone();
+                let ctx = ctx.clone();
+                thread::spawn(move || {
+                    let result = routerune_desktop_native::subscribe(&origin, &email, true);
+                    notify(&ctx, &tx, Event::Release { generation, result });
+                });
+            }
+        }
+        if pending {
+            ui.label(
+                RichText::new("Email and consent stay locked until this request finishes.")
+                    .small()
+                    .color(MUTED),
+            );
         }
         if !self.release_notice.is_empty() {
             ui.label(RichText::new(&self.release_notice).small().color(MUTED));
@@ -931,17 +1006,7 @@ impl App {
                 Event::Plan { generation, result } => {
                     self.finish_preview(generation, result, Instant::now());
                 }
-                Event::Release(res) => {
-                    self.mail_busy = false;
-                    match res {
-                        Ok(()) => {
-                            self.email.clear();
-                            self.consent = false;
-                            self.release_notice="Request accepted. Check your email; not subscribed until confirmed.".into()
-                        }
-                        Err(err) => self.release_notice = err,
-                    }
-                }
+                Event::Release { generation, result } => self.finish_release(generation, result),
                 Event::Open => {
                     ctx.send_viewport_cmd(ViewportCommand::Visible(true));
                     ctx.send_viewport_cmd(ViewportCommand::Focus);
@@ -979,10 +1044,8 @@ fn make_tray(
     let menu = Menu::new();
     let status = MenuItem::with_id("status", "Open window for live status", false, None);
     let open = MenuItem::with_id("open", "Open RouteRune", true, None);
-    let connect = MenuItem::with_id("connect", "Connect (not enabled)", false, None);
-    let disconnect = MenuItem::with_id("disconnect", "Disconnect (not enabled)", false, None);
     let quit = MenuItem::with_id("quit", "Quit", true, None);
-    menu.append_items(&[&status, &open, &connect, &disconnect, &quit])?;
+    menu.append_items(&[&status, &open, &quit])?;
     let open_id = open.id().clone();
     let quit_id = quit.id().clone();
     let evctx = ctx.clone();
@@ -2105,7 +2168,7 @@ mod workspace_tests {
         let _ = root_keyboard(&ctx, &mut app, size, egui::Key::Num2, egui::Modifiers::CTRL);
         assert_eq!(app.email, "local-test123@example.invalid");
         assert!(app.consent);
-        assert!(!app.mail_busy);
+        assert!(app.pending_release.is_none());
         assert_eq!(app.tunnel_ui.fixture_readiness(), (true, true, true));
         app.request_quit(&ctx);
         assert!(app.confirm_discard_on_quit);
@@ -2113,6 +2176,122 @@ mod workspace_tests {
         assert_eq!(app.tab, Tab::Updates);
         assert!(visible_text_pos(&f, "Keep working", size).is_some());
         assert!(app.confirm_discard_on_quit);
+    }
+
+    #[test]
+    fn subscription_review_locks_actual_fields_and_matching_callbacks_belong_to_one_request() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(&ctx);
+        let size = egui::vec2(390.0, 560.0);
+        app.tab = Tab::Updates;
+        app.release_origin = Some("https://example.invalid".into());
+        app.email = "first-fixture@example.invalid".into();
+        app.consent = true;
+        let _ = draw(&ctx, &mut app, size, vec![]);
+        // Simulate explicit UI-reviewed request start without invoking transport.
+        let (generation, _, email) = app.begin_release().expect("review ready");
+        assert_eq!(email, "first-fixture@example.invalid");
+        assert!(
+            app.begin_release().is_none(),
+            "cannot submit a second request"
+        );
+        let f = draw(&ctx, &mut app, size, vec![]);
+        assert!(text_pos(
+            &f,
+            "Email and consent stay locked until this request finishes."
+        )
+        .is_some());
+        let _ = click(&ctx, &mut app, size, &f, "first-fixture@example.invalid");
+        let f = draw(
+            &ctx,
+            &mut app,
+            size,
+            vec![egui::Event::Text("new draft".into())],
+        );
+        let _ = click(
+            &ctx,
+            &mut app,
+            size,
+            &f,
+            "I consent to optional release emails.",
+        );
+        assert_eq!(app.email, "first-fixture@example.invalid");
+        assert!(app.consent);
+        app.tx
+            .send(Event::Release {
+                generation: generation + 1,
+                result: Ok(()),
+            })
+            .unwrap();
+        app.drain_events(&ctx);
+        assert!(app.pending_release.is_some(), "wrong generation ignored");
+        app.tx
+            .send(Event::Release {
+                generation,
+                result: Err("private fixture transport detail".into()),
+            })
+            .unwrap();
+        app.drain_events(&ctx);
+        assert!(app.pending_release.is_none());
+        assert_eq!(app.email, email);
+        assert!(app.consent);
+        assert!(app.release_notice.contains("Review and retry"));
+        assert!(!app.release_notice.contains("private fixture"));
+
+        let (retry, _, _) = app.begin_release().unwrap();
+        app.tx
+            .send(Event::Release {
+                generation,
+                result: Ok(()),
+            })
+            .unwrap();
+        app.drain_events(&ctx);
+        assert_eq!(app.pending_release.as_ref().unwrap().generation, retry);
+        app.tx
+            .send(Event::Release {
+                generation: retry,
+                result: Ok(()),
+            })
+            .unwrap();
+        app.drain_events(&ctx);
+        assert!(app.pending_release.is_none());
+        assert!(app.email.is_empty());
+        assert!(!app.consent);
+        assert!(app
+            .release_notice
+            .contains("not subscribed until confirmed"));
+        let f = draw(&ctx, &mut app, size, vec![]);
+        let _ = click(&ctx, &mut app, size, &f, "you@example.org");
+        let _ = draw(
+            &ctx,
+            &mut app,
+            size,
+            vec![egui::Event::Text("next-fixture@example.invalid".into())],
+        );
+        assert_eq!(app.email, "next-fixture@example.invalid");
+        assert!(app.release_notice.is_empty(), "new draft clears old status");
+        assert!(!app.consent);
+    }
+
+    #[test]
+    fn accepted_callback_never_erases_a_different_in_memory_review() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(&ctx);
+        app.release_origin = Some("https://example.invalid".into());
+        app.email = "fixture@example.invalid".into();
+        assert!(app.begin_release().is_none(), "consent required");
+        app.consent = true;
+        let (generation, _, _) = app.begin_release().unwrap();
+        // Defensive invariant: even if another future UI edits the model while
+        // pending, the response cannot consume a different review.
+        app.email = "different@example.invalid".into();
+        app.consent = false;
+        app.finish_release(generation, Ok(()));
+        assert_eq!(app.email, "different@example.invalid");
+        assert!(!app.consent);
+        assert!(app.pending_release.is_none());
+        app.finish_release(generation, Err("late".into()));
+        assert!(app.release_notice.contains("current draft unchanged"));
     }
 
     #[test]

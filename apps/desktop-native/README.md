@@ -57,7 +57,7 @@ Choose **Copy redacted diagnostics** to copy fixed outcome categories, candidate
 
 The existing optional game-route planner invokes only `routerune connect --id ID --config PATH --dry-run --json` and `routerune disconnect --id ID --dry-run --json`. It validates the planning response; it never applies game routes. Set `ROUTERUNE_HELPER` to a trusted helper path for preview, independent of the NetworkManager connection mode.
 
-Release signup is entirely optional. Set ROUTERUNE_RELEASE_URL to the trusted HTTPS origin of the Go release-mail service. Until configured, submission is disabled. An explicit opt-in posts only email and consent to /subscribe. Accepted 202 means request accepted, not email delivery or confirmed enrollment. Email is not persisted by this client. The backend is not deployed or delivery-verified. No mandatory accounts, tracking, billing, telemetry, or credentials.
+Release signup is entirely optional. Set ROUTERUNE_RELEASE_URL to the trusted HTTPS origin of the Go release-mail service. Until configured, submission is disabled. An explicit opt-in posts only email and consent to /subscribe. The reviewed email and consent are locked while that request is pending; a request without confirmed acceptance preserves the draft for an explicit retry. Closing the application is not cancellation of a submitted request. A matching accepted response consumes only that submitted review; Accepted 202 means request accepted, not email delivery or confirmed enrollment. Email is not persisted by this client. The backend is not deployed or delivery-verified. No mandatory accounts, tracking, billing, telemetry, or credentials.
 
 ### Guided manual capture
 
