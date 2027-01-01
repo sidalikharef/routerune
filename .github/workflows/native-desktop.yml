@@ -24,10 +24,12 @@ jobs:
           - os: ubuntu-latest
             artifact: routerune-linux-preview
             platform: linux
+            target: x86_64-unknown-linux-gnu
             binary: routerune-desktop
           - os: windows-latest
             artifact: routerune-windows-preview
             platform: windows
+            target: x86_64-pc-windows-msvc
             binary: routerune-desktop.exe
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
@@ -71,6 +73,18 @@ jobs:
           python packaging/verify_build_info.py --bundle "dist/${{ matrix.artifact }}" --revision "$(git rev-parse HEAD)" --platform "${{ matrix.platform }}"
           cd "dist/${{ matrix.artifact }}"
           sha256sum -c SHA256SUMS
+      - name: Generate separate locked dependency and license declaration inventory
+        shell: bash
+        run: |
+          rustc +stable -vV | tr -d '\r' | grep -Fx "host: ${{ matrix.target }}"
+          cargo +stable metadata --locked --format-version 1 --filter-platform "${{ matrix.target }}" > dist/native-cargo-metadata.json
+          python packaging/dependency_inventory.py --metadata dist/native-cargo-metadata.json --lockfile Cargo.lock --revision "$(git rev-parse HEAD)" --target "${{ matrix.target }}" --output "dist/${{ matrix.artifact }}-dependency-inventory.json"
+          rm dist/native-cargo-metadata.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}-dependency-inventory
+          path: apps/desktop-native/dist/${{ matrix.artifact }}-dependency-inventory.json
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
