@@ -339,9 +339,23 @@ impl PingUi {
                 &mut self.disconnected,
                 "Tunnel caused a disconnect or connection problem.",
             )
+            .on_hover_text(
+                "Clearing a reported problem requires confirming comparable conditions again.",
+            )
             .changed()
         {
             self.journal.changed();
+            if !self.disconnected {
+                // A previously acknowledged failure may only become a
+                // no-fault comparison with newly reviewed conditions. Adding
+                // the failure still immediately preserves the truthful
+                // problem result when the original consent is valid.
+                self.comparable = false;
+                self.guided.invalidate_replace();
+                self.csv_import.invalidate_replace();
+                self.capture_applied = false;
+                ui.ctx().request_repaint();
+            }
         }
 
         if self.disconnected {
@@ -670,6 +684,115 @@ mod tests {
             assert!(model.quality.blocked() && model.has_unsaved_work());
             let _ = click(&mut model, &f, "Clear current comparison");
             assert!(!model.quality.blocked() && !model.has_unsaved_work());
+        }
+    }
+
+    #[test]
+    fn clearing_a_reported_connection_fault_requires_new_comparability_consent() {
+        for width in [260.0, 340.0, 390.0] {
+            let ctx = egui::Context::default();
+            let before = ["80"; 10].join(" ");
+            let tunneled = ["60"; 10].join(" ");
+            let after = ["82"; 10].join(" ");
+            let mut model = PingUi {
+                region: "Synthetic consent fixture".into(),
+                before: before.clone(),
+                tunnel: tunneled.clone(),
+                after: after.clone(),
+                comparable: true,
+                capture_applied: true,
+                ..Default::default()
+            };
+            let mut time = 0.0;
+            let mut draw = |model: &mut PingUi, events: Vec<egui::Event>| {
+                time += 0.3;
+                ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(width, 2200.0),
+                        )),
+                        time: Some(time),
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| model.render(ui));
+                    },
+                )
+            };
+            fn find(f: &egui::FullOutput, label: &str) -> Option<egui::Pos2> {
+                fn shape(s: &egui::Shape, label: &str) -> Option<egui::Pos2> {
+                    match s {
+                        egui::Shape::Text(t) if t.galley.text() == label => {
+                            Some(t.pos + t.galley.rect.center().to_vec2())
+                        }
+                        egui::Shape::Vec(items) => items.iter().find_map(|s| shape(s, label)),
+                        _ => None,
+                    }
+                }
+                f.shapes.iter().find_map(|s| shape(&s.shape, label))
+            }
+            let _ = draw(&mut model, vec![]);
+            let frame = draw(&mut model, vec![]);
+            assert!(find(&frame, "Lower in this sample").is_some());
+            assert!(find(&frame, "Save locally").is_some());
+            let mut click = |model: &mut PingUi, f: &egui::FullOutput, label: &str| {
+                let pos = find(f, label).unwrap_or_else(|| panic!("Missing {label}"));
+                assert!(pos.x > 0.0 && pos.x < width);
+                let event = |pressed| egui::Event::PointerButton {
+                    pos,
+                    pressed,
+                    button: egui::PointerButton::Primary,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                let _ = draw(model, vec![egui::Event::PointerMoved(pos), event(true)]);
+                let _ = draw(model, vec![event(false)]);
+                draw(model, vec![])
+            };
+            let fault = "Tunnel caused a disconnect or connection problem.";
+            let frame = click(&mut model, &frame, fault);
+            assert!(model.comparable && model.disconnected);
+            assert!(find(&frame, "Connection problem").is_some());
+            assert!(find(&frame, "Save locally").is_some());
+            assert!(find(&frame, "Lower in this sample").is_none());
+
+            // Represent an already saved problem report without touching disk.
+            model.journal.fixture_mark_saved();
+            assert!(model.journal.current_saved());
+            let frame = click(&mut model, &frame, fault);
+            assert!(!model.comparable && !model.disconnected);
+            assert!(!model.capture_applied);
+            assert!(!model.journal.current_saved());
+            assert!(model.has_unsaved_work());
+            for hidden in [
+                "Connection problem",
+                "Lower in this sample",
+                "Three-round chart",
+                "Current observation sequence",
+                "Save locally",
+                "Copy redacted report",
+            ] {
+                assert!(find(&frame, hidden).is_none(), "stale result: {hidden}");
+            }
+            assert!(find(&frame, "Confirm the rounds use the same game, region, mode and similar network conditions.").is_some());
+            assert_eq!(
+                (&model.before, &model.tunnel, &model.after),
+                (&before, &tunneled, &after)
+            );
+            let frame = click(
+                &mut model,
+                &frame,
+                "Same game, region, mode, interval and similar network conditions.",
+            );
+            assert!(model.comparable && !model.disconnected);
+            assert!(find(&frame, "Lower in this sample").is_some());
+            assert!(find(&frame, "Save locally").is_some());
+            assert!(find(&frame, "Connection problem").is_none());
+            assert_eq!(
+                (&model.before, &model.tunnel, &model.after),
+                (&before, &tunneled, &after)
+            );
         }
     }
 
