@@ -214,17 +214,23 @@ lockfile digest and declared dependency license metadata; it is not bundled
 into the executable preview, not license-compliance evidence, and not an SBOM.
 See [release review](../../docs/release.md).
 
-### Verify an extracted preview without running it
+### Verify a preview before extraction or execution
 
 From a trusted source checkout matching the CI checkout, use Python 3.11+
-to check the entire extracted preview before launching or installing it:
+to check the downloaded preview ZIP before extracting it:
 
 ```sh
-python3 apps/desktop-native/packaging/verify_preview.py --bundle /path/to/extracted-preview --revision FULL_40_CHARACTER_CI_CHECKOUT_SHA --platform linux
+python3 apps/desktop-native/packaging/verify_preview.py --archive /path/to/downloaded-preview.zip --revision FULL_40_CHARACTER_CI_CHECKOUT_SHA --platform linux
 ```
 
 On Windows use `python` and `--platform windows`, with the path to the
-extracted Windows artifact. Use the exact checkout SHA shown by the successful
+downloaded Windows ZIP. The ZIP verifier accepts ordinary flat preview
+archives with stored or deflated files and bounded standard metadata; it
+rejects links, nonregular entries, alternate paths, duplicates, encryption,
+ZIP64 and unsupported layouts without extracting anything. Stop on failure.
+After verifying, extract into a new empty folder and rerun the same command
+with `--bundle /path/to/extracted-preview` in place of `--archive`. Use the
+exact checkout SHA shown by the successful
 Native desktop build run, not a value taken from untrusted bundle metadata.
 The verifier checks the fixed file inventory, file types and bounds, exact
 declared build revision/version/platform, x86-64 binary header and every
