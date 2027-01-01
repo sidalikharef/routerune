@@ -92,7 +92,7 @@ Check these before authorizing any profile; mark each pass, fail or not tested.
 | Local profile setup | No configured/eligible profile gives actionable read-only setup guidance, never a fake connected status |
 | Compare | Manually entered three equal rounds; comparable-conditions consent; flagged/invalid rounds rejected; no fabricated readings |
 | Journal | Explicit save, filter, paired inspection, copy, deletion confirmation; temporary work quit warning; no automatic sync/export |
-| Relay plan | Direct by default, local review only, missing authorized data does not invent relays or claimed improvement; Apply unavailable |
+| Relay plan | Direct by default, local review only, missing authorized data does not invent relays or claimed improvement; Linux dry-run requires separate explicitly reviewed trusted CLI helper; Apply unavailable |
 | Subscribe | Optional; if service unavailable, clearly blocked; no email submission necessary for this checklist |
 | Tray | Open/live-status/Quit only; hide is enabled only after you confirm tray icon is visible. Test return to window before hiding again |
 
