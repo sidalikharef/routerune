@@ -31,11 +31,11 @@ pub fn parse_reading(raw: &str) -> Result<u32, &'static str> {
         .filter(|n| (1..=10000).contains(n))
         .ok_or("Use numeric ping values from 1 to 10000 ms.")
 }
-pub fn stats(raw: &str) -> Result<Stats, &'static str> {
+fn ordered_observations(raw: &str) -> Result<Vec<u32>, &'static str> {
     if raw.len() > 2048 {
         return Err("Sample text is too long.");
     }
-    let mut values = raw
+    let values = raw
         .split(|c: char| c.is_whitespace() || c == ',')
         .filter(|s| !s.is_empty())
         .map(parse_reading)
@@ -43,6 +43,10 @@ pub fn stats(raw: &str) -> Result<Stats, &'static str> {
     if !(10..=60).contains(&values.len()) {
         return Err("Enter 10–60 observations in each round.");
     }
+    Ok(values)
+}
+pub fn stats(raw: &str) -> Result<Stats, &'static str> {
+    let mut values = ordered_observations(raw)?;
     values.sort_unstable();
     let n = values.len();
     let median = if n % 2 == 1 {
@@ -56,6 +60,44 @@ pub fn stats(raw: &str) -> Result<Stats, &'static str> {
         count: n,
     })
 }
+/// Current confirmed manual entries in original entry order. Intentionally
+/// not serializable, journal-compatible or a time series.
+pub struct ObservationSequence {
+    rounds: [Vec<u32>; 3],
+    scale_max_ms: u32,
+}
+impl ObservationSequence {
+    pub fn from_confirmed(rounds: [&str; 3], comparable: bool) -> Result<Self, &'static str> {
+        if !comparable {
+            return Err("Confirm comparable conditions before viewing the sample sequence.");
+        }
+        let rounds = [
+            ordered_observations(rounds[0])?,
+            ordered_observations(rounds[1])?,
+            ordered_observations(rounds[2])?,
+        ];
+        if rounds[0].len() != rounds[1].len() || rounds[1].len() != rounds[2].len() {
+            return Err("Use the same number of samples in every round.");
+        }
+        let scale_max_ms = rounds
+            .iter()
+            .flatten()
+            .copied()
+            .max()
+            .ok_or("No observations.")?;
+        Ok(Self {
+            rounds,
+            scale_max_ms,
+        })
+    }
+    pub fn rounds(&self) -> [&[u32]; 3] {
+        self.rounds.each_ref().map(Vec::as_slice)
+    }
+    pub fn scale_max_ms(&self) -> u32 {
+        self.scale_max_ms
+    }
+}
+
 pub fn compare(
     before: &str,
     tunnel: &str,
@@ -174,5 +216,38 @@ mod tests {
         )
         .is_err());
         assert!(stats("0 1 2 3 4 5 6 7 8 9").is_err());
+    }
+    #[test]
+    fn sequence_preserves_manual_entry_order_and_shared_max() {
+        let a = "80,30 70 70 80 90 90 100 100 10000";
+        let b = values(1);
+        let c = values(82);
+        let seq = ObservationSequence::from_confirmed([a, &b, &c], true).unwrap();
+        assert_eq!(
+            seq.rounds()[0],
+            &[80, 30, 70, 70, 80, 90, 90, 100, 100, 10000]
+        );
+        assert_eq!(seq.rounds()[1], &[1; 10]);
+        assert_eq!(seq.scale_max_ms(), 10000);
+        assert_eq!(stats(a).unwrap().median_ms, 85.0);
+        for invalid in [
+            "",
+            "0 1 2 3 4 5 6 7 8 9",
+            "80 80 80 80 80 80 80 80 80 10001",
+            "1 2 3 4 5 6 7 8 9 10 11",
+        ] {
+            assert!(ObservationSequence::from_confirmed([a, invalid, &c], true).is_err());
+        }
+        assert!(ObservationSequence::from_confirmed([a, &b, &c], false).is_err());
+        let sixty = (1..=60)
+            .map(|n| n.to_string())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let sixty_one = format!("{sixty} 61");
+        let seq = ObservationSequence::from_confirmed([&sixty; 3], true).unwrap();
+        assert_eq!(seq.rounds()[0].len(), 60);
+        assert_eq!(seq.rounds()[0][59], 60);
+        assert!(ObservationSequence::from_confirmed([&sixty_one; 3], true).is_err());
+        assert!(ObservationSequence::from_confirmed([a, &"1 ".repeat(1025), &c], true).is_err());
     }
 }
