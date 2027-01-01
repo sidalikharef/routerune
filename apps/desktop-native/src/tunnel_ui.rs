@@ -81,6 +81,36 @@ impl TunnelUi {
         self.owned.is_some()
     }
 
+    #[cfg(all(test, not(feature = "tray")))]
+    pub(crate) fn fixture_ready_session(&mut self) {
+        self.initial_scan_started = true;
+        let discovery = Discovery {
+            profiles: vec![routerune_desktop_native::nm_tunnel::Profile {
+                uuid: "synthetic-fixture".into(),
+                name: "Synthetic profile".into(),
+            }],
+            conflicting_tunnel: false,
+            excluded_profiles: 0,
+        };
+        self.diagnostics
+            .finished_scan(Some(&discovery), Instant::now());
+        self.discovery = Some(discovery);
+        self.chosen = Some("synthetic-fixture".into());
+        self.consent = true;
+        self.probe = true;
+    }
+    #[cfg(all(test, not(feature = "tray")))]
+    pub(crate) fn fixture_readiness(&self) -> (bool, bool, bool) {
+        (self.can_connect(), self.consent, self.probe)
+    }
+
+    #[cfg(all(test, not(feature = "tray")))]
+    pub(crate) fn fixture_uncertain_session(&mut self) {
+        self.initial_scan_started = true;
+        self.owned = Some("synthetic-fixture".into());
+        self.state = State::Unknown;
+    }
+
     pub fn quit_notice(&mut self) {
         self.notice = "Disconnect the active or uncertain RouteRune profile before quitting. Use system network settings if needed.".into();
     }
