@@ -136,11 +136,13 @@ fn measure(target: SocketAddrV4, device: &str, via_relay: bool) -> Result<Round,
     Ok(Round::from_samples(&samples))
 }
 
-fn prompt(message: &str) -> Result<(), String> {
-    print!("{message}\nPress Enter only when ready (Ctrl-C to stop): ");
-    io::stdout()
-        .flush()
-        .map_err(|_| "Unable to display prompt")?;
+fn prompt(out: &mut dyn Write, message: &str) -> Result<(), String> {
+    write!(
+        out,
+        "{message}\nPress Enter only when ready (Ctrl-C to stop): "
+    )
+    .and_then(|()| out.flush())
+    .map_err(|_| "Unable to display prompt")?;
     let mut input = String::new();
     if io::stdin()
         .read_line(&mut input)
@@ -153,20 +155,98 @@ fn prompt(message: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn report(label: &str, r: &Round) {
+fn report(out: &mut dyn Write, label: &str, r: &Round) -> Result<(), String> {
     let fmt = |v: Option<f64>| v.map_or("n/a".into(), |n| format!("{n:.2}ms"));
-    println!(
+    writeln!(
+        out,
         "{label}: {}/{} TCP connects, median {}, p95 {}, adjacent jitter {}",
         r.metrics.successes,
         r.metrics.attempts,
         fmt(r.metrics.median_ms),
         fmt(r.p95_ms),
         fmt(r.metrics.jitter_ms)
-    );
+    )
+    .map_err(|_| "Unable to display report".into())
+}
+
+// The report accepts only aggregate rounds, never the target or interface names.
+fn redacted_report(before: &Round, relay: &Round, after: &Round, result: &Verdict) -> String {
+    fn number(value: Option<f64>) -> String {
+        value
+            .filter(|n| n.is_finite())
+            .map_or("null".into(), |n| n.to_string())
+    }
+    fn round(r: &Round) -> String {
+        format!(
+            r#"{{"attempts":{},"successes":{},"median_ms":{},"p95_ms":{},"adjacent_jitter_ms":{}}}"#,
+            r.metrics.attempts,
+            r.metrics.successes,
+            number(r.metrics.median_ms),
+            number(r.p95_ms),
+            number(r.metrics.jitter_ms)
+        )
+    }
+    let outcome = match result {
+        Verdict::KeepDirect => "keep_direct",
+        Verdict::Inconclusive => "inconclusive_keep_direct",
+        Verdict::RepeatPromisingRelay => "repeat_promising_relay",
+    };
+    format!(
+        r#"{{"schema_version":1,"measurement":"tcp_connect_time","direct_before":{},"relay":{},"direct_after":{},"verdict":"{}"}}"#,
+        round(before),
+        round(relay),
+        round(after),
+        outcome
+    )
+}
+
+// A complete report is emitted only after all three rounds have returned.
+fn conduct(
+    progress: &mut dyn Write,
+    output: &mut dyn Write,
+    json: bool,
+    mut collect: impl FnMut(&mut dyn Write, &str, bool) -> Result<Round, String>,
+) -> Result<bool, String> {
+    let before = collect(
+        progress,
+        "1/3: Disconnect the dedicated VPN in RouteRune. Keep the normal direct route.",
+        false,
+    )?;
+    report(progress, "Direct before", &before)?;
+    let tunneled = collect(progress, "2/3: Connect the authorized dedicated relay; confirm route to the same target. Do not change routes during sampling.", true)?;
+    report(progress, "Relay", &tunneled)?;
+    let after = collect(
+        progress,
+        "3/3: Disconnect the relay. Restore the original direct route.",
+        false,
+    )?;
+    report(progress, "Direct after", &after)?;
+    let result = verdict(&before, &tunneled, &after);
+    writeln!(progress, "{}", match result {
+        Verdict::KeepDirect => "KEEP DIRECT: no robust synthetic TCP improvement.",
+        Verdict::Inconclusive => "KEEP DIRECT: baseline failure or drift; repeat under stable conditions.",
+        Verdict::RepeatPromisingRelay => "PROMISING TEST: relay beat both baselines; repeat and verify actual gameplay before selecting.",
+    }).map_err(|_| "Unable to display report")?;
+    writeln!(
+        progress,
+        "Use RouteRune/NetworkManager to disconnect the test relay if still active."
+    )
+    .map_err(|_| "Unable to display report")?;
+    if json {
+        writeln!(
+            output,
+            "{}",
+            redacted_report(&before, &tunneled, &after, &result)
+        )
+        .and_then(|()| output.flush())
+        .map_err(|_| "Unable to write completed benchmark report")?;
+    }
+    Ok(result == Verdict::RepeatPromisingRelay)
 }
 
 pub fn run(mut args: impl Iterator<Item = String>) -> Result<bool, String> {
-    let (mut target, mut direct, mut relay, mut authorized) = (None, None, None, false);
+    let (mut target, mut direct, mut relay, mut authorized, mut json) =
+        (None, None, None, false, false);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--owned-target" if target.is_none() => {
@@ -184,6 +264,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<bool, String> {
                 relay = Some(args.next().ok_or("Missing relay interface.")?);
             }
             "--i-own-or-am-authorized" if !authorized => authorized = true,
+            "--redacted-json" if !json => json = true,
             _ => return Err("Unknown or duplicate benchmark option.".into()),
         }
     }
@@ -198,24 +279,25 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<bool, String> {
     if !cfg!(target_os = "linux") || !io::stdin().is_terminal() {
         return Err("Benchmark requires an interactive Linux terminal.".into());
     }
-    println!("Single authorized target {target}. TCP connection time only, not game RTT or UDP loss. No routing changes made by this command. If canceled or interrupted, manually disconnect the test relay in RouteRune/NetworkManager.");
-    prompt("1/3: Disconnect the dedicated VPN in RouteRune. Keep the normal direct route.")?;
-    let before = measure(target, &direct, false)?;
-    report("Direct before", &before);
-    prompt("2/3: Connect the authorized dedicated relay; confirm route to the same target. Do not change routes during sampling.")?;
-    let tunneled = measure(target, &relay, true)?;
-    report("Relay", &tunneled);
-    prompt("3/3: Disconnect the relay. Restore the original direct route.")?;
-    let after = measure(target, &direct, false)?;
-    report("Direct after", &after);
-    let result = verdict(&before, &tunneled, &after);
-    println!("{}", match result {
-        Verdict::KeepDirect => "KEEP DIRECT: no robust synthetic TCP improvement.",
-        Verdict::Inconclusive => "KEEP DIRECT: baseline failure or drift; repeat under stable conditions.",
-        Verdict::RepeatPromisingRelay => "PROMISING TEST: relay beat both baselines; repeat and verify actual gameplay before selecting.",
-    });
-    println!("Use RouteRune/NetworkManager to disconnect the test relay if still active.");
-    Ok(result == Verdict::RepeatPromisingRelay)
+    let collect = |progress: &mut dyn Write, message: &str, via_relay: bool| {
+        prompt(progress, message)?;
+        measure(target, if via_relay { &relay } else { &direct }, via_relay)
+    };
+    let mut stdout = io::stdout().lock();
+    // Do not put the target in the JSON or even in its stderr progress.
+    let introduction = if json {
+        "Single authorized target. TCP connection time only, not game RTT or UDP loss. No routing changes made by this command. If canceled or interrupted, manually disconnect the test relay in RouteRune/NetworkManager.".to_owned()
+    } else {
+        format!("Single authorized target {target}. TCP connection time only, not game RTT or UDP loss. No routing changes made by this command. If canceled or interrupted, manually disconnect the test relay in RouteRune/NetworkManager.")
+    };
+    if json {
+        let mut stderr = io::stderr().lock();
+        writeln!(stderr, "{introduction}").map_err(|_| "Unable to display prompt")?;
+        conduct(&mut stderr, &mut stdout, true, collect)
+    } else {
+        writeln!(stdout, "{introduction}").map_err(|_| "Unable to display prompt")?;
+        conduct(&mut stdout, &mut io::sink(), false, collect)
+    }
 }
 
 #[cfg(test)]
@@ -224,6 +306,113 @@ mod tests {
     fn round(ms: u64) -> Round {
         Round::from_samples(&[Some(Duration::from_millis(ms)); COUNT])
     }
+    #[test]
+    fn redacted_report_is_allowlisted_and_matches_actual_rounds() {
+        let before = round(80);
+        let relay = round(70);
+        let after = round(81);
+        let report = redacted_report(&before, &relay, &after, &verdict(&before, &relay, &after));
+        assert_eq!(
+            report,
+            concat!(
+                r#"{"schema_version":1,"measurement":"tcp_connect_time","#,
+                r#""direct_before":{"attempts":10,"successes":10,"median_ms":80,"p95_ms":80,"adjacent_jitter_ms":0},"#,
+                r#""relay":{"attempts":10,"successes":10,"median_ms":70,"p95_ms":70,"adjacent_jitter_ms":0},"#,
+                r#""direct_after":{"attempts":10,"successes":10,"median_ms":81,"p95_ms":81,"adjacent_jitter_ms":0},"#,
+                r#""verdict":"repeat_promising_relay"}"#
+            )
+        );
+        let failed = Round::from_samples(&[None; COUNT]);
+        let report = redacted_report(&before, &failed, &after, &verdict(&before, &failed, &after));
+        assert!(report.contains(r#""relay":{"attempts":10,"successes":0,"median_ms":null,"p95_ms":null,"adjacent_jitter_ms":null}"#));
+        assert!(report.ends_with(r#""verdict":"keep_direct"}"#));
+        let report = redacted_report(&failed, &relay, &after, &verdict(&failed, &relay, &after));
+        assert!(report.ends_with(r#""verdict":"inconclusive_keep_direct"}"#));
+    }
+
+    #[test]
+    fn completed_conduct_preserves_human_transcript_and_separates_json() {
+        for json in [false, true] {
+            let mut progress = Vec::new();
+            let mut output = Vec::new();
+            let mut phases = Vec::new();
+            let result = conduct(
+                &mut progress,
+                &mut output,
+                json,
+                |out, message, via_relay| {
+                    writeln!(out, "{message}").unwrap();
+                    phases.push(via_relay);
+                    Ok(round(if via_relay { 70 } else { 80 }))
+                },
+            );
+            assert_eq!(result, Ok(true));
+            assert_eq!(phases, [false, true, false]);
+            let progress = String::from_utf8(progress).unwrap();
+            assert_eq!(progress, concat!(
+                "1/3: Disconnect the dedicated VPN in RouteRune. Keep the normal direct route.\n",
+                "Direct before: 10/10 TCP connects, median 80.00ms, p95 80.00ms, adjacent jitter 0.00ms\n",
+                "2/3: Connect the authorized dedicated relay; confirm route to the same target. Do not change routes during sampling.\n",
+                "Relay: 10/10 TCP connects, median 70.00ms, p95 70.00ms, adjacent jitter 0.00ms\n",
+                "3/3: Disconnect the relay. Restore the original direct route.\n",
+                "Direct after: 10/10 TCP connects, median 80.00ms, p95 80.00ms, adjacent jitter 0.00ms\n",
+                "PROMISING TEST: relay beat both baselines; repeat and verify actual gameplay before selecting.\n",
+                "Use RouteRune/NetworkManager to disconnect the test relay if still active.\n"
+            ));
+            if json {
+                assert_eq!(
+                    String::from_utf8(output).unwrap(),
+                    format!(
+                        "{}\n",
+                        redacted_report(
+                            &round(80),
+                            &round(70),
+                            &round(80),
+                            &Verdict::RepeatPromisingRelay
+                        )
+                    )
+                );
+            } else {
+                assert!(output.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn canceled_or_aborted_conduct_never_emits_an_incomplete_report() {
+        for failing_phase in 1..=3 {
+            let mut progress = Vec::new();
+            let mut output = Vec::new();
+            let mut phase = 0;
+            let result = conduct(&mut progress, &mut output, true, |_, _, _| {
+                phase += 1;
+                if phase == failing_phase {
+                    Err("Benchmark canceled or path changed.".into())
+                } else {
+                    Ok(round(80))
+                }
+            });
+            assert!(result.is_err());
+            assert_eq!(phase, failing_phase);
+            assert!(output.is_empty());
+        }
+    }
+
+    #[test]
+    fn completed_direct_fallback_still_emits_a_report() {
+        let mut progress = Vec::new();
+        let mut output = Vec::new();
+        let result = conduct(&mut progress, &mut output, true, |_, _, via_relay| {
+            Ok(round(if via_relay { 110 } else { 80 }))
+        });
+        assert_eq!(result, Ok(false));
+        assert!(String::from_utf8(output)
+            .unwrap()
+            .trim_end()
+            .ends_with(r#""verdict":"keep_direct"}"#));
+        assert!(String::from_utf8(progress).unwrap().contains("KEEP DIRECT"));
+    }
+
     #[test]
     fn norway_style_regression_keeps_direct() {
         assert_eq!(
