@@ -375,21 +375,54 @@ class ArchiveVerificationTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verifier.verify_archive(link, REVISION, "linux")
             link.unlink()
+        original_archive = path.read_bytes()
         replacement = self.root / "replacement.zip"
-        replacement.write_bytes(path.read_bytes())
+        replacement.write_bytes(original_archive)
+        displaced = self.root / "displaced.zip"
         original = verifier.hash_zip_payload
-        replaced = False
+        mutation = None
 
         def swap(stream, member, platform=None):
-            nonlocal replaced
+            nonlocal mutation
             result = original(stream, member, platform)
-            if not replaced:
-                os.replace(replacement, path)
-                replaced = True
+            if mutation is None:
+                # MoveFileEx replacement of an existing open destination is
+                # denied on some Windows filesystems even with delete sharing.
+                # Prefer a two-step rename of the opened old file, then put the
+                # fresh file at its old name. The verifier must reject either
+                # identity change without ever reading another member path.
+                try:
+                    os.rename(path, displaced)
+                except PermissionError:
+                    if os.name != "nt":
+                        raise
+                    # Windows may disallow even the first rename while the
+                    # checked handle remains open. Prove the path is unchanged;
+                    # the independent writable same-file fixture below still
+                    # exercises final mutation rejection on this platform.
+                    self.assertTrue(path.is_file())
+                    self.assertFalse(displaced.exists())
+                    self.assertEqual(path.read_bytes(), original_archive)
+                    mutation = "rename-denied"
+                else:
+                    os.rename(replacement, path)
+                    mutation = "replacement"
             return result
-        with mock.patch.object(verifier, "hash_zip_payload", side_effect=swap), self.assertRaises(ValueError):
-            verifier.verify_archive(path, REVISION, "linux")
-        self.assertTrue(replaced)
+        error = None
+        with mock.patch.object(verifier, "hash_zip_payload", side_effect=swap):
+            try:
+                verifier.verify_archive(path, REVISION, "linux")
+            except ValueError as exc:
+                error = exc
+        if mutation == "replacement":
+            self.assertIsNotNone(error, "an actual replacement must fail verification")
+            self.assertEqual(displaced.read_bytes(), original_archive)
+            self.assertEqual(path.read_bytes(), original_archive)
+        else:
+            self.assertEqual(mutation, "rename-denied")
+            self.assertEqual(os.name, "nt")
+            self.assertIsNone(error, "a denied rename did not mutate the verified archive")
+        self.assertIn(mutation, ("replacement", "rename-denied"))
         cmd = [sys.executable, str(Path(verifier.__file__)), "--archive", str(path),
                "--revision", REVISION, "--platform", "linux"]
         ok = subprocess.run(cmd, capture_output=True, text=True)
@@ -402,6 +435,37 @@ class ArchiveVerificationTests(unittest.TestCase):
         self.assertEqual(bad.stdout, "")
         self.assertNotIn(str(path), bad.stderr)
         self.assertNotIn("private synthetic sentinel", bad.stderr)
+
+
+    def test_writable_same_archive_mutation_after_member_validation_is_rejected(self):
+        payload = self.stage()
+        path = self.archive(payload.items())
+        before = path.stat()
+        original = verifier.hash_zip_payload
+        mutated = False
+
+        def mutate(stream, member, platform=None):
+            nonlocal mutated
+            result = original(stream, member, platform)
+            if not mutated:
+                # Local headers were already reviewed. Alter only the first
+                # one, not any payload bytes or the recorded checksums, via a
+                # separately opened writer sharing the reviewed read handle.
+                with path.open("r+b") as writer:
+                    writer.seek(0)
+                    writer.write(b"X")
+                    writer.flush()
+                    os.fsync(writer.fileno())
+                # Ensure visibility even on coarse-timestamp filesystems.
+                os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns + 2_000_000_000))
+                mutated = True
+            return result
+
+        with mock.patch.object(verifier, "hash_zip_payload", side_effect=mutate):
+            with self.assertRaisesRegex(ValueError, "File changed during verification"):
+                verifier.verify_archive(path, REVISION, "linux")
+        self.assertTrue(mutated)
+        self.assertEqual(path.read_bytes()[:1], b"X")
 
 
 if __name__ == "__main__":

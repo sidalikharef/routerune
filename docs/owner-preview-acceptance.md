@@ -13,7 +13,7 @@ on your physical device, desktop environment or authorized profile.
   SHA; confirm both Linux and Windows build jobs passed and that the other
   required checks on that main revision are green.
 - Download `routerune-linux-preview` or `routerune-windows-preview` from that
-  run. Extract into a new empty directory; never mix files from two builds.
+  run. Keep the downloaded ZIP intact until it passes the check below; never mix files from two builds.
   Download the matching separate dependency inventory artifact if reviewing
   declared license metadata. Neither artifact is a signed release.
 - From a trusted project source checkout at the **same full checkout SHA**,
