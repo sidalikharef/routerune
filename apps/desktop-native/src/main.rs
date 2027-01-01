@@ -4,6 +4,7 @@ mod connection_diagnostics_ui;
 mod display_preference_ui;
 mod dry_run_plan_ui;
 mod guided_capture_ui;
+mod helper_ui;
 mod latency_journal_ui;
 mod local_setup_ui;
 mod observation_chart_ui;
@@ -12,13 +13,15 @@ mod relay_ui;
 mod support_snapshot_ui;
 mod tunnel_ui;
 use eframe::egui::{self, Color32, RichText, ViewportCommand};
-use routerune_desktop_native::{Action, Plan};
+use routerune_desktop_native::{helper_review::HelperReview, Action, Plan};
 use std::{
-    path::PathBuf,
     sync::mpsc::{self, Receiver, Sender},
     thread,
     time::{Duration, Instant},
 };
+
+#[cfg(test)]
+use std::path::PathBuf;
 
 const MINT: Color32 = Color32::from_rgb(84, 246, 195);
 const NAVY: Color32 = Color32::from_rgb(12, 20, 32);
@@ -84,6 +87,7 @@ struct PreviewRequest {
     action: Action,
     id: String,
     config: String,
+    helper: HelperReview,
     invalidated: bool,
 }
 struct CompletedPreview {
@@ -106,7 +110,7 @@ struct App {
     display_preference: display_preference_ui::DisplayPreferenceUi,
     confirm_discard_on_quit: bool,
     config: String,
-    helper: PathBuf,
+    helper_ui: helper_ui::HelperUi,
     release_origin: Option<String>,
     email: String,
     consent: bool,
@@ -207,9 +211,7 @@ impl App {
             display_preference,
             confirm_discard_on_quit: false,
             config: String::new(),
-            helper: std::env::var_os("ROUTERUNE_HELPER")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| PathBuf::from("routerune")),
+            helper_ui: helper_ui::HelperUi::new(std::env::var_os("ROUTERUNE_HELPER")),
             release_origin: std::env::var("ROUTERUNE_RELEASE_URL").ok(),
             email: String::new(),
             consent: false,
@@ -234,6 +236,7 @@ impl App {
     }
     fn preview_allowed(&self, action: Action) -> bool {
         cfg!(target_os = "linux")
+            && self.helper_ui.reviewed().is_some()
             && self
                 .relay_ui
                 .plan_readiness(&self.relay_id, &self.config)
@@ -243,6 +246,7 @@ impl App {
         !request.invalidated
             && self.relay_id == request.id
             && self.config == request.config
+            && self.helper_ui.reviewed() == Some(&request.helper)
             && self.preview_allowed(request.action)
     }
     fn invalidate_preview(&mut self) {
@@ -260,6 +264,13 @@ impl App {
         if self.preview_busy() || !self.preview_allowed(action) {
             return None;
         }
+        let helper = self.helper_ui.reviewed()?.clone();
+        if helper.recheck().is_err() {
+            self.helper_ui.invalidate_changed();
+            self.invalidate_preview();
+            self.notice = "Reviewed helper changed. Review again before previewing.".into();
+            return None;
+        }
         let generation = self.preview_generation.checked_add(1)?;
         self.preview_generation = generation;
         let request = PreviewRequest {
@@ -267,6 +278,7 @@ impl App {
             action,
             id: self.relay_id.clone(),
             config: self.config.clone(),
+            helper,
             invalidated: false,
         };
         self.pending_preview = Some(request.clone());
@@ -278,16 +290,23 @@ impl App {
         let Some(request) = self.begin_preview(action) else {
             return;
         };
-        let helper = self.helper.clone();
         let tx = self.tx.clone();
         let ctx = ctx.clone();
         thread::spawn(move || {
-            let result = routerune_desktop_native::preview(
-                &helper,
-                request.action,
-                &request.id,
-                Some(std::path::Path::new(&request.config)),
-            );
+            // The user explicitly requested this dry-run. Recheck the exact
+            // reviewed executable immediately before invoking the resolved path.
+            let result = request
+                .helper
+                .recheck()
+                .map_err(|error| error.message().to_owned())
+                .and_then(|_| {
+                    routerune_desktop_native::preview(
+                        request.helper.resolved_path(),
+                        request.action,
+                        &request.id,
+                        Some(std::path::Path::new(&request.config)),
+                    )
+                });
             notify(
                 &ctx,
                 &tx,
@@ -315,6 +334,13 @@ impl App {
         if !self.preview_selection_matches(&request) {
             self.notice =
                 "Previous dry-run result discarded because its selection changed. Preview again."
+                    .into();
+            return;
+        }
+        if request.helper.recheck().is_err() {
+            self.helper_ui.invalidate_changed();
+            self.notice =
+                "Previous dry-run result discarded because the helper changed. Review again."
                     .into();
             return;
         }
@@ -356,6 +382,17 @@ impl App {
     fn copy_preview_at(&mut self, ctx: &egui::Context, now: Instant) {
         // The copy action must not inherit a frame's now-stale result.
         self.refresh_preview_lifetime(now);
+        if self
+            .result
+            .as_ref()
+            .is_some_and(|p| p.request.helper.recheck().is_err())
+        {
+            self.helper_ui.invalidate_changed();
+            self.invalidate_preview();
+            self.notice =
+                "Historical dry-run discarded because the helper changed. Review again.".into();
+            return;
+        }
         if let Some(p) = &self.result {
             if let Ok(json) = p.plan.redacted_json() {
                 ctx.copy_text(json);
@@ -436,6 +473,9 @@ impl App {
             );
         });
         let preview_busy = self.preview_busy();
+        if cfg!(target_os = "linux") && self.helper_ui.render(ui, preview_busy) {
+            self.invalidate_preview();
+        }
         if self.relay_ui.render(
             ui,
             &mut self.relay_id,
@@ -1784,6 +1824,35 @@ mod workspace_tests {
     }
 
     #[cfg(target_os = "linux")]
+    struct ReviewedHelperFixture(PathBuf);
+    #[cfg(target_os = "linux")]
+    impl ReviewedHelperFixture {
+        fn new(app: &mut App) -> Self {
+            use std::os::unix::fs::PermissionsExt;
+            let root = std::env::temp_dir().join(format!(
+                "routerune-reviewed-helper-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            std::fs::create_dir(&root).unwrap();
+            let path = root.join("routerune");
+            std::fs::write(&path, b"synthetic helper metadata, never executed").unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+            app.helper_ui.fixture_review(&path);
+            Self(root)
+        }
+    }
+    #[cfg(target_os = "linux")]
+    impl Drop for ReviewedHelperFixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
     fn preview_fixture(action: Action, id: &str) -> Plan {
         let steps: &[&str] = match action {
             Action::Connect => &[
@@ -1819,6 +1888,7 @@ mod workspace_tests {
         let mut app = App::new(&ctx);
         app.workspace = ConnectWorkspace::RelayPlan;
         app.relay_ui.fixture_manual_preview_choice();
+        let _helper = ReviewedHelperFixture::new(&mut app);
         app.relay_id = "fixture".into();
         app.config = "synthetic-nonexistent.conf".into();
         let first = app.begin_preview(Action::Connect).unwrap();
@@ -1911,12 +1981,91 @@ mod workspace_tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn helper_review_is_required_and_replacement_discards_pending_and_historical_results() {
+        use std::os::unix::fs::PermissionsExt;
+        let ctx = egui::Context::default();
+        let size = egui::vec2(390.0, 560.0);
+        let mut app = App::new(&ctx);
+        app.workspace = ConnectWorkspace::RelayPlan;
+        app.relay_ui.fixture_manual_preview_choice();
+        app.relay_id = "fixture".into();
+        app.config = "synthetic-nonexistent.conf".into();
+        assert!(!app.preview_allowed(Action::Connect));
+        assert!(!app.preview_allowed(Action::Disconnect));
+        assert!(app.begin_preview(Action::Connect).is_none());
+        let helper = ReviewedHelperFixture::new(&mut app);
+        let path = helper.0.join("routerune");
+        let first = app.begin_preview(Action::Connect).unwrap();
+        std::fs::write(&path, b"changed during pending fake request").unwrap();
+        app.tx
+            .send(Event::Plan {
+                generation: first.generation,
+                result: Ok(preview_fixture(Action::Connect, "fixture")),
+            })
+            .unwrap();
+        let _ = close_frame(&ctx, &mut app, size, false);
+        assert!(app.result.is_none() && !app.preview_busy() && app.helper_ui.reviewed().is_none());
+        assert!(app.notice.contains("helper changed"));
+        app.helper_ui.fixture_review(&path);
+        let second = app.begin_preview(Action::Connect).unwrap();
+        app.tx
+            .send(Event::Plan {
+                generation: second.generation,
+                result: Ok(preview_fixture(Action::Connect, "fixture")),
+            })
+            .unwrap();
+        let _ = close_frame(&ctx, &mut app, size, false);
+        assert!(app.result.is_some());
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let at = app.result.as_ref().unwrap().observed_at;
+        let f = ctx.run(egui::RawInput::default(), |ctx| {
+            app.copy_preview_at(ctx, at)
+        });
+        assert!(!f
+            .platform_output
+            .commands
+            .iter()
+            .any(|command| matches!(command, egui::OutputCommand::CopyText(_))));
+        assert!(app.result.is_none() && app.helper_ui.reviewed().is_none());
+        assert!(!app.preview_allowed(Action::Connect));
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        app.helper_ui.fixture_review(&path);
+        // Even before starting a worker, replacement fails closed.
+        let replacement = helper.0.join("replacement");
+        std::fs::write(&replacement, b"another synthetic fixture").unwrap();
+        std::fs::set_permissions(&replacement, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::rename(replacement, &path).unwrap();
+        assert!(app.begin_preview(Action::Connect).is_none());
+        assert!(app.helper_ui.reviewed().is_none());
+        app.helper_ui.fixture_review(&path);
+        let third = app.begin_preview(Action::Connect).unwrap();
+        let alternate = helper.0.join("other-helper");
+        std::fs::write(&alternate, b"distinct synthetic helper").unwrap();
+        std::fs::set_permissions(&alternate, std::fs::Permissions::from_mode(0o700)).unwrap();
+        app.helper_ui.fixture_review(&alternate);
+        app.tx
+            .send(Event::Plan {
+                generation: third.generation,
+                result: Ok(preview_fixture(Action::Connect, "fixture")),
+            })
+            .unwrap();
+        let _ = close_frame(&ctx, &mut app, size, false);
+        assert!(app.result.is_none() && !app.preview_busy());
+        assert_eq!(
+            app.helper_ui.reviewed().unwrap().resolved_path(),
+            std::fs::canonicalize(alternate).unwrap()
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn actual_config_reconfirmation_clears_previous_preview_and_rejects_missing_file() {
         let ctx = egui::Context::default();
         let size = egui::vec2(390.0, 560.0);
         let mut app = App::new(&ctx);
         app.workspace = ConnectWorkspace::RelayPlan;
         app.relay_ui.fixture_manual_preview_choice();
+        let _helper = ReviewedHelperFixture::new(&mut app);
         app.relay_id = "fixture".into();
         let nonexistent = std::env::temp_dir().join(format!(
             "routerune-missing-preview-{}-{}",

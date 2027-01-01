@@ -47,7 +47,7 @@ impl PlanReadiness {
             Self::DirectOnly => "Direct plan can be pinned. No helper preview is needed.",
             Self::InvalidHelperId => "Enter a valid helper ID (1–10 lowercase letters or digits).",
             Self::ConfigUnreviewed => "Choose and explicitly review the matching local configuration. On Linux, disconnect preview needs only the valid helper ID.",
-            Self::Ready => "Ready to pin this plan. On Linux, request an offline helper preview; contents and connectivity are not verified.",
+            Self::Ready => "Ready to pin this plan. Linux dry-run also requires an explicitly reviewed trusted helper executable; contents and connectivity are not verified.",
         }
     }
 }
