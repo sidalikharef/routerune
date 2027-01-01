@@ -135,13 +135,24 @@ Download the appropriate **unsigned development preview artifact** from the succ
 python3 install-linux.py install
 ```
 
-The helper verifies the fixed bundle file list and copies it only to `${XDG_DATA_HOME:-$HOME/.local/share}/routerune-preview`, then adds `applications/cc.sidalikharef.RouteRune.desktop`. It never requests sudo, installs system prerequisites, edits VPN profiles, creates services, or enables autostart. Existing installation/launcher files are not overwritten. When updating, first disconnect any managed tunnel, quit RouteRune and uninstall the previous unchanged bundle:
+To update an installed preview, disconnect any managed profile and quit RouteRune yourself first. Download/extract the new verified CI preview bundle in a separate directory, then run its script (not the old installed script):
+
+```sh
+cd /path/to/new-extracted-preview
+sha256sum -c SHA256SUMS
+python3 install-linux.py update --confirm-disconnected-and-quit
+```
+
+The optional updater verifies the old ownership marker, its exact checksums and unchanged launcher, verifies the new unsigned bundle, stages in the same XDG data directory, and swaps only the known preview files. It leaves the existing launcher and separate saved journal untouched; no program is launched or stopped, network requested, or privilege elevated. A failed swap/readback restores the old verified payload when safe. If interrupted or an external filesystem change prevents verified rollback, a previous backup may remain with a stale operation lock; inspect locally before removing anything. Checksums and revision identity are not signatures or proof of authenticity.
+
+
+The helper verifies the fixed bundle file list and copies it only to `${XDG_DATA_HOME:-$HOME/.local/share}/routerune-preview`, then adds `applications/cc.sidalikharef.RouteRune.desktop`. It never requests sudo, installs system prerequisites, edits VPN profiles, creates services, or enables autostart. The initial install never overwrites an existing installation or launcher. To uninstall without updating, first disconnect any managed tunnel and quit RouteRune, then run:
 
 ```sh
 python3 "${XDG_DATA_HOME:-$HOME/.local/share}/routerune-preview/install-linux.py" uninstall
 ```
 
-Then verify and install the new extracted bundle. The uninstaller refuses modified/unknown files instead of deleting personal data. Wayland window app ID matches the desktop entry; actual GNOME app-menu and tray behavior still require a real desktop session.
+The uninstaller refuses modified/unknown files instead of deleting personal data. Use the explicit update action above for a newer preview. Wayland window app ID matches the desktop entry; actual GNOME app-menu and tray behavior still require a real desktop session.
 
 For Windows use the unsigned portable preview executable from the Windows artifact. No RouteRune MSI installer, Authenticode signature or auto-updater exists. Keep RouteRune itself unprivileged.
 
