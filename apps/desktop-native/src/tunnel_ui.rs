@@ -18,6 +18,52 @@ use crate::{ACCENT_LOW, CARD, MINT, MUTED, PAPER, WARN};
 
 const CONNECT_PREFLIGHT_MAX_AGE_SECONDS: u64 = 300;
 
+const SECONDARY_ACTION_FILL: Color32 = Color32::from_rgb(51, 68, 85);
+const DISABLED_ACTION_FILL: Color32 = Color32::from_rgb(31, 43, 56);
+const DISABLED_ACTION_STROKE: Color32 = Color32::from_rgb(72, 85, 100);
+
+#[derive(Clone, Copy)]
+enum ActionStyle {
+    Connect,
+    Disconnect,
+    Verify,
+}
+
+/// The same existing semantic enablement controls both egui interaction and
+/// appearance. A disabled action must never retain the enabled mint fill.
+fn action_button(
+    ui: &mut egui::Ui,
+    label: &'static str,
+    style: ActionStyle,
+    enabled: bool,
+) -> egui::Response {
+    let (fill, text) = if enabled {
+        match style {
+            ActionStyle::Connect => (MINT, ACCENT_LOW),
+            ActionStyle::Disconnect | ActionStyle::Verify => (SECONDARY_ACTION_FILL, PAPER),
+        }
+    } else {
+        (DISABLED_ACTION_FILL, Color32::WHITE)
+    };
+    let wide = !matches!(style, ActionStyle::Verify);
+    let label = RichText::new(label).color(text);
+    let label = if wide {
+        label.strong().size(15.0)
+    } else {
+        label
+    };
+    let mut button = egui::Button::new(label).fill(fill).corner_radius(8);
+    if wide {
+        button = button.min_size(egui::vec2(ui.available_width(), 42.0));
+    }
+    if !enabled {
+        // Keep the disabled boundary and label readable after egui applies
+        // its normal disabled fade; no hover/focus affordance is added.
+        button = button.stroke(egui::Stroke::new(1.0_f32, DISABLED_ACTION_STROKE));
+    }
+    ui.add_enabled(enabled, button)
+}
+
 enum Event {
     Discovery(Result<Discovery, String>),
     Operation(Outcome, Operation),
@@ -52,6 +98,8 @@ pub struct TunnelUi {
     setup_guide: crate::local_setup_ui::SetupGuide,
     // One-shot navigation only; never a connection action.
     recovery_jump: RecoveryJump,
+    #[cfg(test)]
+    action_capture: Option<Vec<Operation>>,
     #[cfg(all(test, not(feature = "tray")))]
     recovery_button_id: Option<egui::Id>,
     tx: Sender<Event>,
@@ -77,6 +125,8 @@ impl Default for TunnelUi {
             diagnostics_copied: false,
             setup_guide: crate::local_setup_ui::SetupGuide::default(),
             recovery_jump: RecoveryJump::None,
+            #[cfg(test)]
+            action_capture: None,
             #[cfg(all(test, not(feature = "tray")))]
             recovery_button_id: None,
             tx,
@@ -139,6 +189,19 @@ impl TunnelUi {
         self.fixture_ready_session();
         self.consent = false;
         self.probe = false;
+    }
+
+    #[cfg(all(test, not(feature = "tray"), target_os = "linux"))]
+    pub(crate) fn fixture_gallery_authorized(&mut self) {
+        self.fixture_ready_session();
+        self.probe = false;
+    }
+
+    #[cfg(all(test, not(feature = "tray"), target_os = "linux"))]
+    pub(crate) fn fixture_gallery_busy(&mut self) {
+        self.fixture_uncertain_session();
+        self.busy = true;
+        self.operation = Some(Operation::Disconnect);
     }
 
     #[cfg(all(test, not(feature = "tray")))]
@@ -228,6 +291,13 @@ impl TunnelUi {
     }
 
     fn start(&mut self, ctx: &egui::Context, action: Operation) {
+        #[cfg(test)]
+        if let Some(capture) = &mut self.action_capture {
+            // Pointer/keyboard UI tests can observe attempts without ever
+            // executing real profile operations, including regressions.
+            capture.push(action);
+            return;
+        }
         if self.busy {
             return;
         }
@@ -594,17 +664,8 @@ impl TunnelUi {
                 );
             }
         }
-        let button = egui::Button::new(
-            RichText::new("Connect")
-                .strong()
-                .size(15.0)
-                .color(ACCENT_LOW),
-        )
-        .fill(MINT)
-        .corner_radius(8)
-        .min_size(egui::vec2(ui.available_width(), 42.0));
         let readiness = self.connect_readiness_at(Instant::now());
-        if ui.add_enabled(readiness.enabled(), button).clicked() {
+        if action_button(ui, "Connect", ActionStyle::Connect, readiness.enabled()).clicked() {
             self.start(ctx, Operation::Connect);
         }
         // Re-evaluate after any input or operation in this frame; never claim
@@ -703,12 +764,7 @@ impl TunnelUi {
             );
         }
         ui.add_space(5.0);
-        let button =
-            egui::Button::new(RichText::new("Disconnect").strong().size(15.0).color(PAPER))
-                .fill(Color32::from_rgb(51, 68, 85))
-                .corner_radius(8)
-                .min_size(egui::vec2(ui.available_width(), 42.0));
-        let disconnect = ui.add_enabled(!self.busy, button);
+        let disconnect = action_button(ui, "Disconnect", ActionStyle::Disconnect, !self.busy);
         #[cfg(all(test, not(feature = "tray")))]
         {
             self.recovery_button_id = Some(disconnect.id);
@@ -745,21 +801,22 @@ impl TunnelUi {
             }
             RecoveryJump::None => {}
         }
-        if ui
-            .add_enabled(
-                !self.busy && can_verify,
-                egui::Button::new(if cfg!(target_os = "windows") {
-                    "Check handshake"
-                } else {
-                    "Verify via Proton ip.me"
-                }),
-            )
-            .on_hover_text(if cfg!(target_os = "windows") {
-                "Reads latest handshake timestamp; no traffic generated."
+        if action_button(
+            ui,
+            if cfg!(target_os = "windows") {
+                "Check handshake"
             } else {
-                "Sends an HTTPS request bound to the selected tunnel interface."
-            })
-            .clicked()
+                "Verify via Proton ip.me"
+            },
+            ActionStyle::Verify,
+            !self.busy && can_verify,
+        )
+        .on_hover_text(if cfg!(target_os = "windows") {
+            "Reads latest handshake timestamp; no traffic generated."
+        } else {
+            "Sends an HTTPS request bound to the selected tunnel interface."
+        })
+        .clicked()
         {
             self.start(ctx, Operation::Verify);
         }
@@ -810,6 +867,202 @@ mod tests {
             collect(&item.shape, &mut text);
         }
         text
+    }
+
+    #[cfg(not(feature = "tray"))]
+    #[test]
+    fn actual_action_style_and_pointer_follow_existing_readiness() {
+        fn draw(
+            ctx: &egui::Context,
+            tunnel: &mut TunnelUi,
+            events: Vec<egui::Event>,
+        ) -> egui::FullOutput {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(540.0, 720.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| tunnel.render(ui, ctx));
+                },
+            )
+        }
+        fn button(frame: &egui::FullOutput, label: &str) -> (egui::Pos2, Color32, Color32) {
+            fn collect<'a>(shape: &'a egui::Shape, shapes: &mut Vec<&'a egui::Shape>) {
+                match shape {
+                    egui::Shape::Vec(items) => {
+                        for item in items {
+                            collect(item, shapes);
+                        }
+                    }
+                    _ => shapes.push(shape),
+                }
+            }
+            let mut shapes = Vec::new();
+            for shape in &frame.shapes {
+                collect(&shape.shape, &mut shapes);
+            }
+            let (label_pos, label_color) = shapes
+                .iter()
+                .find_map(|shape| match shape {
+                    egui::Shape::Text(text) if text.galley.text() == label => {
+                        let color = text
+                            .override_text_color
+                            .or_else(|| {
+                                text.galley
+                                    .rows
+                                    .iter()
+                                    .flat_map(|row| &row.visuals.mesh.vertices)
+                                    .find(|vertex| {
+                                        vertex.color != Color32::PLACEHOLDER
+                                            && vertex.color != Color32::TRANSPARENT
+                                    })
+                                    .map(|vertex| vertex.color)
+                            })
+                            .unwrap_or(text.fallback_color);
+                        Some((text.pos + text.galley.rect.center().to_vec2(), color))
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("Missing action {label}"));
+            let fill = shapes
+                .iter()
+                .filter_map(|shape| match shape {
+                    egui::Shape::Rect(rect)
+                        if rect.rect.contains(label_pos) && rect.fill != Color32::TRANSPARENT =>
+                    {
+                        Some((rect.rect.area(), rect.fill))
+                    }
+                    _ => None,
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .expect("button fill")
+                .1;
+            (label_pos, fill, label_color)
+        }
+        fn contrast(a: Color32, b: Color32) -> f32 {
+            let luminance = |c: Color32| {
+                let linear = |channel: u8| {
+                    let v = f32::from(channel) / 255.0;
+                    if v <= 0.04045 {
+                        v / 12.92
+                    } else {
+                        ((v + 0.055) / 1.055).powf(2.4)
+                    }
+                };
+                0.2126 * linear(c.r()) + 0.7152 * linear(c.g()) + 0.0722 * linear(c.b())
+            };
+            let (a, b) = (luminance(a), luminance(b));
+            (a.max(b) + 0.05) / (a.min(b) + 0.05)
+        }
+        fn click(ctx: &egui::Context, tunnel: &mut TunnelUi, at: egui::Pos2) {
+            let pointer = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let _ = draw(
+                ctx,
+                tunnel,
+                vec![egui::Event::PointerMoved(at), pointer(true)],
+            );
+            let _ = draw(ctx, tunnel, vec![pointer(false)]);
+        }
+        fn context() -> egui::Context {
+            let ctx = egui::Context::default();
+            let mut visuals = egui::Visuals::dark();
+            visuals.panel_fill = crate::NAVY;
+            ctx.set_visuals(visuals);
+            ctx
+        }
+        let verify = if cfg!(target_os = "windows") {
+            "Check handshake"
+        } else {
+            "Verify via Proton ip.me"
+        };
+        let connected = [
+            ("Disconnect", Operation::Disconnect),
+            (verify, Operation::Verify),
+        ];
+        for consent in [false, true] {
+            let ctx = context();
+            let mut tunnel = TunnelUi::default();
+            tunnel.fixture_ready_session();
+            tunnel.consent = consent;
+            tunnel.probe = false;
+            tunnel.action_capture = Some(Vec::new());
+            let _ = draw(&ctx, &mut tunnel, vec![]);
+            let frame = draw(&ctx, &mut tunnel, vec![]);
+            let (pos, fill, ink) = button(&frame, "Connect");
+            assert!(
+                contrast(fill, ink) >= 4.5,
+                "Connect contrast: {fill:?} / {ink:?}"
+            );
+            assert_eq!(tunnel.can_connect(), consent);
+            if consent {
+                assert_eq!(fill, MINT);
+            } else {
+                assert!(
+                    fill.b() >= fill.g() && fill.g() >= fill.r(),
+                    "disabled Connect retained bright mint: {fill:?}"
+                );
+                assert_ne!(fill, MINT);
+            }
+            click(&ctx, &mut tunnel, pos);
+            assert_eq!(
+                tunnel.action_capture.as_deref().unwrap(),
+                if consent {
+                    &[Operation::Connect][..]
+                } else {
+                    &[]
+                }
+            );
+        }
+        for (busy, active) in [(true, false), (false, false), (false, true)] {
+            let ctx = context();
+            let mut tunnel = TunnelUi::default();
+            tunnel.fixture_uncertain_session();
+            tunnel.recovery_jump = RecoveryJump::None;
+            tunnel.busy = busy;
+            tunnel.operation = busy.then_some(Operation::Disconnect);
+            if active {
+                tunnel.state = State::Active("synthetic-interface".into());
+            }
+            tunnel.action_capture = Some(Vec::new());
+            let _ = draw(&ctx, &mut tunnel, vec![]);
+            for (label, operation) in connected {
+                let frame = draw(&ctx, &mut tunnel, vec![]);
+                let (pos, fill, ink) = button(&frame, label);
+                assert!(
+                    contrast(fill, ink) >= 4.5,
+                    "{label} contrast: {fill:?} / {ink:?}"
+                );
+                let enabled = !busy && (operation == Operation::Disconnect || active);
+                if enabled {
+                    assert_eq!(fill, SECONDARY_ACTION_FILL);
+                } else {
+                    assert_ne!(fill, SECONDARY_ACTION_FILL);
+                    assert!(fill.b() >= fill.g() && fill.g() >= fill.r());
+                }
+                click(&ctx, &mut tunnel, pos);
+                let attempts = tunnel.action_capture.as_mut().unwrap();
+                assert_eq!(
+                    attempts.as_slice(),
+                    if enabled {
+                        std::slice::from_ref(&operation)
+                    } else {
+                        &[]
+                    }
+                );
+                attempts.clear();
+            }
+            assert!(tunnel.blocks_quit());
+        }
     }
 
     #[test]

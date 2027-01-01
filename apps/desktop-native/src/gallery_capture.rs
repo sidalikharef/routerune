@@ -252,6 +252,12 @@ fn capture_native_fixture_gallery() {
     capture(output, "recovery.png", [540, 720], |app| {
         app.tunnel_ui.fixture_uncertain_session();
     });
+    capture(output, "ready.png", [540, 720], |app| {
+        app.tunnel_ui.fixture_gallery_authorized();
+    });
+    capture(output, "busy.png", [540, 720], |app| {
+        app.tunnel_ui.fixture_gallery_busy();
+    });
     capture(output, "comparison.png", [540, 720], |app| {
         app.workspace = ConnectWorkspace::Compare;
         // The fixture deliberately flags an interrupted round rather than
