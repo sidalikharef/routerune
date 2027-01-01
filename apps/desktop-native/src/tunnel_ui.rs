@@ -38,6 +38,7 @@ pub struct TunnelUi {
     proof: Option<Proof>,
     diagnostics: Diagnostics,
     diagnostics_copied: bool,
+    setup_guide: crate::local_setup_ui::SetupGuide,
     tx: Sender<Event>,
     rx: Receiver<Event>,
 }
@@ -59,6 +60,7 @@ impl Default for TunnelUi {
             proof: None,
             diagnostics: Diagnostics::default(),
             diagnostics_copied: false,
+            setup_guide: crate::local_setup_ui::SetupGuide::default(),
             tx,
             rx,
         }
@@ -444,16 +446,22 @@ impl TunnelUi {
     }
 
     fn setup(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("LOCAL PROFILE").small().strong().color(MUTED));
-            if ui
-                .add_enabled(!self.busy, egui::Button::new("Refresh"))
-                .clicked()
-            {
-                self.notice = "Scanning local profiles…".into();
-                self.refresh(ctx);
-            }
-        });
+        let profile_controls = ui
+            .horizontal_wrapped(|ui| {
+                let heading = ui.add(
+                    egui::Label::new(RichText::new("LOCAL PROFILE").small().strong().color(MUTED))
+                        .sense(egui::Sense::focusable_noninteractive()),
+                );
+                if ui
+                    .add_enabled(!self.busy, egui::Button::new("Refresh"))
+                    .clicked()
+                {
+                    self.notice = "Scanning local profiles…".into();
+                    self.refresh(ctx);
+                }
+                heading
+            })
+            .inner;
         let preflight_fresh = self.preflight_fresh_at(Instant::now());
         if let Some(d) = &self.discovery {
             ui.label(
@@ -550,30 +558,33 @@ impl TunnelUi {
                 .color(if readiness.enabled() { MINT } else { WARN }),
         );
         ui.add_space(4.0);
+        if self.owned.is_some() {
+            // Once activation is requested the managed controls take over;
+            // the guide never competes with recovery.
+            return;
+        }
         let needs_setup = self
             .discovery
             .as_ref()
             .is_none_or(|d| d.profiles.is_empty());
-        let instructions = |ui: &mut egui::Ui| {
-            if cfg!(target_os = "windows") {
-                ui.label("1. Prepare an authorized dedicated rr- service with manual start.");
-                ui.label("2. Stop other active WireGuard services in the official app.");
-                ui.hyperlink_to("Detailed Windows setup", "https://github.com/sidalikharef/routerune/tree/develop/apps/desktop-native#windows-first-connection");
-            } else {
-                ui.label("1. Import your own authorized WireGuard profile in NetworkManager.");
-                ui.label(
-                    "2. Disable autoconnect for that dedicated profile and stop other active VPNs.",
-                );
-                ui.hyperlink_to("Detailed Linux setup", "https://github.com/sidalikharef/routerune/tree/develop/apps/desktop-native#fedora-first-connection-proton-or-your-own-relay");
-            }
-            ui.label("3. Return here and select Refresh. No profile is changed by this app.");
-            ui.label(RichText::new("RouteRune does not provide hosted relays or ask for your keys. Local profile readiness is not proof of game performance.").small().color(MUTED));
-        };
-        if needs_setup {
+        let platform = crate::local_setup_ui::Platform::current();
+        let readiness = self.connect_readiness_at(Instant::now());
+        let jump = if needs_setup {
             ui.label(RichText::new("Get ready to connect").strong().color(PAPER));
-            instructions(ui);
+            self.setup_guide.render(ui, platform, readiness)
         } else {
-            ui.collapsing("First-time setup", instructions);
+            ui.collapsing("First-time setup", |ui| {
+                self.setup_guide.render(ui, platform, readiness)
+            })
+            .body_returned
+            .unwrap_or(false)
+        };
+        if jump {
+            profile_controls.request_focus();
+            profile_controls.scroll_to_me_animation(
+                Some(egui::Align::TOP),
+                egui::style::ScrollAnimation::none(),
+            );
         }
     }
 
