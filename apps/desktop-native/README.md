@@ -26,6 +26,8 @@ The Linux Connect tab now requests activation/deactivation of a **dedicated, use
 
 ### Connection diagnostics
 
+A read-only local profile inspection stays eligible for Connect for at most five minutes. Idle expired or conflicting observations clear the previous authorization and optional verification choice; use Refresh, review the profile, then authorize again. Activation still performs its existing immediate OS checks. An active/uncertain managed session is untouched by idle preflight expiry, and the app never connects or probes automatically.
+
 Expand **Connection diagnostics** on the Connect tab to inspect the last local profile discovery, current selection/consent and Connect control, last selected-profile state observation and verification evidence with ages. Discovery while managing a profile is labelled historical; OS permission and activation are not pre-tested. The panel does not trigger additional probes or routes. It records the last 24 observed lifecycle events in process memory, including explicit requests, real outcomes, verification expiry and state transitions (stable polling does not flood the list).
 
 Choose **Copy redacted diagnostics** to copy fixed outcome categories, candidate counts and relative timestamps to your clipboard; it excludes profile/connection IDs, interface names, addresses, raw system error strings, credentials and network contents. **Clear activity** clears only the in-memory event list, not connection state or the separate saved latency journal. Diagnostics are never written to disk or sent anywhere automatically. A local profile being active or a check succeeding is not evidence of gameplay latency improvement.
