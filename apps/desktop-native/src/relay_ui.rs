@@ -4,7 +4,8 @@ use routerune_desktop_native::relay_workspace::{
 };
 use routerune_desktop_native::Action;
 use routerune_route_directory::{
-    Assessment, DecisionReason, Directory, EvidenceRejection, Region, ScoreBreakdown, Selection,
+    Assessment, DecisionReason, Directory, EvidenceRejection, Region, Relay, ScoreBreakdown,
+    Selection,
 };
 use std::{
     collections::HashMap,
@@ -62,6 +63,15 @@ enum GamePreset {
     League,
     Custom,
 }
+struct StagedMeasurement {
+    // Exact in-memory review binding only. No path, target or relay data is
+    // copied into diagnostics/reports, or written to disk by this review.
+    path: String,
+    game: String,
+    region: Option<Region>,
+    authorized: Vec<Relay>,
+    round: MeasurementRound,
+}
 pub struct RelayUi {
     game_preset: GamePreset,
     custom_game: String,
@@ -74,6 +84,7 @@ pub struct RelayUi {
     directories: HashMap<String, Directory>,
     measurements_path: String,
     measurements_consent: bool,
+    staged_measurement: Option<StagedMeasurement>,
     round: Option<MeasurementRound>,
     assessment: Option<Assessment>,
     session: SessionGuard,
@@ -94,6 +105,7 @@ impl Default for RelayUi {
             directories: HashMap::new(),
             measurements_path: String::new(),
             measurements_consent: false,
+            staged_measurement: None,
             round: None,
             assessment: None,
             session: SessionGuard::default(),
@@ -172,7 +184,7 @@ impl RelayUi {
                 self.clear_choice(helper_id, config);
                 self.round = None;
                 self.assessment = None;
-                self.measurements_consent = false;
+                self.invalidate_measurement_review();
                 self.confirm_revoke = false;
                 self.notice = format!("Imported {count} explicitly reviewed relay(s) for this game. No route applied; other games unchanged.");
                 true
@@ -200,7 +212,7 @@ impl RelayUi {
         self.clear_choice(helper_id, config);
         self.round = None;
         self.assessment = None;
-        self.measurements_consent = false;
+        self.invalidate_measurement_review();
         for row in &mut self.rows {
             row.approved = false;
         }
@@ -208,6 +220,175 @@ impl RelayUi {
             "Authorization removed for this game only. No system profile or route changed.".into();
         true
     }
+    fn invalidate_measurement_review(&mut self) {
+        self.measurements_consent = false;
+        self.staged_measurement = None;
+    }
+
+    fn authorized_snapshot(&self, game: &str) -> Option<Vec<Relay>> {
+        self.directories
+            .get(game)
+            .map(|directory| directory.relays_for(game).cloned().collect())
+    }
+
+    fn stage_measurement(&mut self, locked: bool) {
+        if locked
+            || self.session.active().is_some()
+            || self.measurements_path.is_empty()
+            || !self.measurements_consent
+        {
+            return;
+        }
+        let game = self.game();
+        let Some(authorized) = self.authorized_snapshot(&game) else {
+            return;
+        };
+        if authorized.is_empty() || !local::game_id_valid(&game) {
+            return;
+        }
+        self.staged_measurement = None;
+        let result = local::read_local_file(Path::new(&self.measurements_path))
+            .and_then(|text| local::parse_round(&text, &game, self.measurements_consent));
+        match result {
+            Ok(round) => {
+                self.staged_measurement = Some(StagedMeasurement {
+                    path: self.measurements_path.clone(),
+                    game,
+                    region: self.region,
+                    authorized,
+                    round,
+                });
+                self.notice = "Measurement staged for review. Current imported evidence and plan are unchanged.".into();
+            }
+            Err(error) => {
+                self.invalidate_measurement_review();
+                self.notice = format!("{error} Current imported evidence and plan retained.");
+            }
+        }
+    }
+
+    fn stage_matches(&self, stage: &StagedMeasurement) -> bool {
+        self.measurements_consent
+            && self.measurements_path == stage.path
+            && self.game() == stage.game
+            && self.region == stage.region
+            && self.authorized_snapshot(&stage.game).as_ref() == Some(&stage.authorized)
+    }
+
+    fn staged_assessment_at(&self, now: u64) -> Option<Assessment> {
+        let stage = self.staged_measurement.as_ref()?;
+        if !self.stage_matches(stage) {
+            return None;
+        }
+        self.directories
+            .get(&stage.game)
+            .map(|dir| stage.round.assess(dir, now, stage.region))
+    }
+
+    fn use_staged_measurement(&mut self, locked: bool, now: u64) -> bool {
+        if locked || self.session.active().is_some() {
+            return false;
+        }
+        // Re-evaluate at the explicit action. Never copy a staged assessment
+        // into the current result unless its review binding and comparable
+        // baseline still hold at the current clock.
+        let Some(assessment) = self.staged_assessment_at(now) else {
+            self.invalidate_measurement_review();
+            self.notice = "Measurement review changed. Review the current file again; prior evidence retained.".into();
+            return false;
+        };
+        if assessment.baseline.is_err() {
+            self.invalidate_measurement_review();
+            self.recompute_at(now);
+            self.notice = "Reviewed baseline is no longer eligible. Prior evidence retained and re-evaluated; review fresh observations.".into();
+            return false;
+        }
+        if let Some(stage) = self.staged_measurement.take() {
+            self.round = Some(stage.round);
+            self.assessment = Some(assessment);
+            self.measurements_consent = false;
+            self.notice =
+                "Reviewed evidence imported. Existing route selection and plan unchanged.".into();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn clear_imported_measurement(&mut self, locked: bool) {
+        if locked || self.session.active().is_some() {
+            return;
+        }
+        self.round = None;
+        self.assessment = None;
+        self.invalidate_measurement_review();
+        self.notice =
+            "Imported evidence and staged review cleared. Existing plan unchanged.".into();
+    }
+
+    fn render_measurements(&mut self, ui: &mut egui::Ui, locked: bool, clock: &impl Fn() -> u64) {
+        ui.collapsing("Local measurement evidence", |ui| {
+            ui.label("Import actual authorized same-target RTT results only; no probes run here. Region preference only breaks ties in the measurement policy.");
+            if let Some(round) = &self.round {
+                ui.label(RichText::new("CURRENT IMPORTED EVIDENCE").strong().color(crate::MINT));
+                ui.label(RichText::new(format!("Reported target: {}", round.target_label())).small().color(MUTED));
+                ui.label(RichText::new("Current evidence remains separate from a new file draft; it is re-evaluated for freshness.").small().color(MUTED));
+                if ui.button("Re-evaluate freshness").clicked() {
+                    self.recompute_at(clock());
+                }
+                if ui.button("Clear imported evidence and review").clicked() {
+                    self.clear_imported_measurement(locked);
+                }
+                ui.separator();
+            } else {
+                ui.label(RichText::new("No currently imported measurement evidence.").small().color(MUTED));
+            }
+            ui.label("New local evidence file");
+            if ui.add(egui::TextEdit::singleline(&mut self.measurements_path)
+                .desired_width(ui.available_width()).hint_text("Authorized measurement JSON path")).changed() {
+                self.invalidate_measurement_review();
+            }
+            if ui.checkbox(&mut self.measurements_consent, "These are actual authorized target measurements for this file.").changed()
+                && !self.measurements_consent {
+                self.staged_measurement = None;
+            }
+            let can_stage = !locked && self.measurements_consent && !self.measurements_path.is_empty()
+                && self.authorized_snapshot(&self.game()).is_some_and(|rows| !rows.is_empty());
+            if ui.add_enabled(can_stage, egui::Button::new("Review measurement file")).clicked() {
+                self.stage_measurement(locked);
+            }
+            // Defensive revalidation also covers a source/authorization change
+            // made outside the ordinary text, game or region controls.
+            if self.staged_measurement.as_ref().is_some_and(|stage| !self.stage_matches(stage)) {
+                self.invalidate_measurement_review();
+            }
+            if let Some(stage) = &self.staged_measurement {
+                ui.separator();
+                ui.label(RichText::new("STAGED REVIEW · NOT IMPORTED").strong().color(crate::WARN));
+                ui.label(RichText::new(format!("Reviewed target: {}", stage.round.target_label())).small().color(MUTED));
+                ui.label(format!("{} supplied candidate observation(s)", stage.round.candidate_count()));
+                if let Some(assessment) = self.staged_assessment_at(clock()) {
+                    ui.label(RichText::new("Staged baseline eligibility").strong());
+                    evidence_result(ui, assessment.baseline);
+                    ui.label(format!("{} of {} approved candidates eligible now",
+                        assessment.candidates.iter().filter(|candidate| candidate.result.is_ok()).count(),
+                        assessment.candidates.len()));
+                    ui.label(RichText::new("Only the current imported evidence affects the recommendation. Review does not change a route or plan.").small().color(MUTED));
+                    if ui.add_enabled(!locked && assessment.baseline.is_ok(), egui::Button::new("Use reviewed evidence")).clicked() {
+                        self.use_staged_measurement(locked, clock());
+                    }
+                }
+                if ui.button("Discard staged evidence").clicked() {
+                    self.invalidate_measurement_review();
+                    self.notice = "Staged review discarded. Current imported evidence and plan unchanged.".into();
+                }
+            }
+            if !can_stage && !self.measurements_path.is_empty() && !self.directories.contains_key(&self.game()) {
+                ui.label(RichText::new("Review and authorize relay metadata for this game before importing measurement evidence.").small().color(MUTED));
+            }
+        });
+    }
+
     pub(crate) fn support_assessment_at(&self, now: u64) -> Option<Assessment> {
         let game = self.game();
         match (&self.round, self.directories.get(&game)) {
@@ -413,6 +594,9 @@ impl RelayUi {
             self.recompute_at(clock());
             ui.ctx().request_repaint_after(Duration::from_secs(1));
         }
+        if self.staged_measurement.is_some() {
+            ui.ctx().request_repaint_after(Duration::from_secs(1));
+        }
         ui.add_enabled_ui(!locked,|ui|{
     let old_game=self.game();
     ui.vertical(|ui|{
@@ -426,11 +610,11 @@ impl RelayUi {
        ui.selectable_value(&mut self.region,None,"Any region");
        for r in local::REGIONS{ui.selectable_value(&mut self.region,Some(r),local::region_name(r));}
       });
-      if old_region!=self.region{self.clear_choice(helper_id,config);self.recompute_at(clock());changed=true;}
+      if old_region!=self.region{self.clear_choice(helper_id,config);self.invalidate_measurement_review();self.recompute_at(clock());changed=true;}
     });
     if self.game_preset==GamePreset::Custom{ui.add(egui::TextEdit::singleline(&mut self.custom_game).desired_width(ui.available_width()).hint_text("Custom game ID (lowercase)"));}
     let game=self.game();
-    if old_game!=game {self.clear_choice(helper_id,config);self.round=None;self.assessment=None;self.measurements_consent=false;self.confirm_revoke=false;for row in &mut self.rows{row.approved=false;}changed=true;}
+    if old_game!=game {self.clear_choice(helper_id,config);self.round=None;self.assessment=None;self.invalidate_measurement_review();self.confirm_revoke=false;for row in &mut self.rows{row.approved=false;}changed=true;}
     if !local::game_id_valid(&game){ui.label(RichText::new("Use a lowercase game ID.").small().color(MUTED));}
     ui.collapsing("Local configuration help",|ui|{
       ui.label("Proton VPN Free: personal testing only. Export your own authorized configuration; no endpoints or credentials are bundled.");
@@ -497,19 +681,7 @@ impl RelayUi {
      for r in relays{ui.selectable_value(&mut choice,Choice::Relay(r.id.clone()),format!("{} · {}",r.id,local::region_name(r.region)));}
     });
     if choice!=old{self.choose(choice,helper_id,config);changed=true;}
-    ui.collapsing("Local measurement evidence",|ui|{
-      ui.label("Import actual authorized same-target RTT results only; no probes run here. Region preference only breaks ties in the measurement policy.");
-      ui.add(egui::TextEdit::singleline(&mut self.measurements_path).hint_text("Authorized measurement JSON path"));
-      if ui.checkbox(&mut self.measurements_consent,"These are actual authorized target measurements.").changed() && !self.measurements_consent {
-       self.round=None;self.assessment=None;self.notice="Measurement evidence cleared. The existing plan is unchanged.".into();
-      }
-      if ui.add_enabled(self.measurements_consent&&self.directories.contains_key(&game),egui::Button::new("Import measurement round")).clicked(){
-       let result=local::read_local_file(Path::new(&self.measurements_path)).and_then(|text|local::parse_round(&text,&game,self.measurements_consent));
-       match result{Ok(round)=>{self.round=Some(round);self.recompute_at(clock());self.notice="Evaluated supplied measurement round.".into();},Err(err)=>{self.round=None;self.assessment=None;self.notice=err;}}
-      }
-      if self.round.is_some()&&ui.button("Re-evaluate freshness").clicked(){self.recompute_at(clock());}
-      if let Some(round)=&self.round{ui.label(RichText::new(format!("Reported target: {}",round.target_label())).small().color(MUTED));}
-    });
+    self.render_measurements(ui,locked,&clock);
     if self.choice!=Choice::Direct{
       if let Choice::Relay(id)=&self.choice{if let Some(r)=self.directories.get(&game).and_then(|d|d.relays_for(&game).find(|r|&r.id==id)){ui.label(format!("Selected local profile: {}",r.profile));}}
       ui.label("Local helper instance ID (1–10 lowercase letters or digits)");
@@ -724,6 +896,245 @@ mod tests {
             .iter()
             .find_map(|shape| find(&shape.shape, wanted))
     }
+    fn measurement_fixture(sampled_at: u64, direct: u32, relay: u32, method: &str) -> String {
+        let target = serde_json::json!({"game":"cs2","endpoint":"198.51.100.7:27015","protocol":"udp","method_id":method});
+        let baseline = serde_json::json!({"path":{"type":"direct"},"target":target,"kind":"authorized_target_rtt","sampled_at_unix_s":sampled_at,"sent":10,"received":10,"median_us":direct,"jitter_us":0});
+        let candidate = serde_json::json!({"path":{"type":"relay","id":"relay-a"},"target":target,"kind":"authorized_target_rtt","sampled_at_unix_s":sampled_at,"sent":10,"received":10,"median_us":relay,"jitter_us":0});
+        serde_json::json!({"version":1,"target":target,"baseline":baseline,"candidates":[candidate]}).to_string()
+    }
+
+    struct EvidenceFixture {
+        root: std::path::PathBuf,
+        path: std::path::PathBuf,
+    }
+    impl EvidenceFixture {
+        fn new() -> Self {
+            let root = std::env::temp_dir().join(format!(
+                "routerune-evidence-review-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            std::fs::create_dir(&root).unwrap();
+            let path = root.join("synthetic-measurements.json");
+            Self { root, path }
+        }
+        fn write(&self, text: &str) {
+            std::fs::write(&self.path, text).unwrap();
+        }
+        fn bind(&self, model: &mut RelayUi) {
+            model.measurements_path = self.path.to_string_lossy().into_owned();
+            model.measurements_consent = true;
+        }
+    }
+    impl Drop for EvidenceFixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    #[test]
+    fn draft_review_is_transactional_and_uses_only_exact_staged_snapshot() {
+        let file = EvidenceFixture::new();
+        let mut model = fixture();
+        model.choice = Choice::Relay("relay-a".into());
+        model.config_confirmed = true;
+        model.recompute_at(1020);
+        let old = model.assessment.clone();
+        file.bind(&mut model);
+        file.write("malformed synthetic fixture");
+        model.stage_measurement(false);
+        assert!(model.staged_measurement.is_none() && !model.measurements_consent);
+        assert_eq!(model.assessment, old);
+        assert!(model
+            .notice
+            .contains("Current imported evidence and plan retained"));
+        assert!(!model
+            .notice
+            .contains(&file.path.to_string_lossy().to_string()));
+        file.bind(&mut model);
+        file.write(&measurement_fixture(1000, 110_000, 45_000, "fixture-new"));
+        model.stage_measurement(false);
+        assert!(model.staged_measurement.is_some());
+        assert_eq!(model.support_assessment_at(1020), old);
+        assert_eq!(
+            model
+                .staged_assessment_at(1020)
+                .unwrap()
+                .baseline
+                .unwrap()
+                .median_us,
+            110_000
+        );
+        file.write("changed outside the app, not the reviewed snapshot");
+        assert!(model.use_staged_measurement(false, 1020));
+        assert!(model.staged_measurement.is_none() && !model.measurements_consent);
+        let imported = model.assessment.as_ref().unwrap();
+        assert_eq!(imported.baseline.unwrap().median_us, 110_000);
+        assert_eq!(imported.decision.selected_score_us, Some(45_000));
+        assert!(model.choice == Choice::Relay("relay-a".into()) && model.config_confirmed);
+        assert!(model
+            .round
+            .as_ref()
+            .unwrap()
+            .target_label()
+            .contains("fixture-new"));
+    }
+
+    #[test]
+    fn staged_expiry_source_and_authorization_changes_and_pin_fail_closed() {
+        let file = EvidenceFixture::new();
+        let mut model = fixture();
+        file.bind(&mut model);
+        file.write(&measurement_fixture(900, 110_000, 45_000, "older-fixture"));
+        model.stage_measurement(false);
+        assert!(model.staged_assessment_at(1200).unwrap().baseline.is_ok());
+        assert_eq!(
+            model.staged_assessment_at(1201).unwrap().baseline,
+            Err(EvidenceRejection::Expired)
+        );
+        assert!(!model.use_staged_measurement(false, 1201));
+        assert!(!model.measurements_consent && model.staged_measurement.is_none());
+        assert_eq!(
+            model
+                .assessment
+                .as_ref()
+                .unwrap()
+                .baseline
+                .unwrap()
+                .median_us,
+            80_000
+        );
+        assert_eq!(
+            model.assessment.as_ref().unwrap().decision.reason,
+            DecisionReason::Improved
+        );
+
+        file.bind(&mut model);
+        file.write(&measurement_fixture(1200, 110_000, 45_000, "new-fixture"));
+        model.stage_measurement(false);
+        model.measurements_path = "different-private-fixture".into();
+        assert!(model.staged_assessment_at(1201).is_none());
+        assert!(!model.use_staged_measurement(false, 1201));
+        assert!(model.staged_measurement.is_none() && !model.measurements_consent);
+        file.bind(&mut model);
+        model.stage_measurement(false);
+        model.region = Some(Region::London);
+        assert!(model.staged_assessment_at(1201).is_none());
+        assert!(!model.use_staged_measurement(false, 1201));
+
+        file.bind(&mut model);
+        model.stage_measurement(false);
+        let pin = SessionPin {
+            game: "cs2".into(),
+            region: model.region,
+            relay: None,
+            helper_id: String::new(),
+            profile_path: String::new(),
+        };
+        model.session.pin(pin.clone()).unwrap();
+        assert!(!model.use_staged_measurement(false, 1201));
+        model.clear_imported_measurement(false);
+        assert_eq!(model.session.active(), Some(&pin));
+        assert!(model.round.is_some() && model.staged_measurement.is_some());
+        model.session.unpin();
+
+        let mut rows =
+            local::stage_manifest("different	operator	paris	10.3.4.5:19090	other-profile").unwrap();
+        rows[0].approved = true;
+        model
+            .directories
+            .insert("cs2".into(), local::import_reviewed(&rows, "cs2").unwrap());
+        assert!(model.staged_assessment_at(1201).is_none());
+        assert!(!model.use_staged_measurement(false, 1201));
+        assert!(model.round.is_some());
+        model.clear_imported_measurement(false);
+        assert!(
+            model.round.is_none()
+                && model.assessment.is_none()
+                && model.staged_measurement.is_none()
+        );
+    }
+
+    #[test]
+    fn actual_measurement_review_clicks_preserve_old_evidence_and_consume_consent() {
+        let file = EvidenceFixture::new();
+        file.write(&measurement_fixture(1000, 110_000, 45_000, "ui-fixture"));
+        let ctx = egui::Context::default();
+        ctx.style_mut(|style| style.animation_time = 0.0);
+        let mut model = fixture();
+        model.recompute_at(1020);
+        file.bind(&mut model);
+        let mut helper = String::new();
+        let mut config = String::new();
+        let mut draw = |model: &mut RelayUi, events| {
+            frame(&ctx, model, &mut helper, &mut config, 1020, events)
+        };
+        let mut click = |model: &mut RelayUi, f: &egui::FullOutput, label: &str| {
+            let pos = find_text(f, label).unwrap_or_else(|| panic!("Missing {label}"));
+            for pressed in [true, false] {
+                let _ = draw(
+                    model,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+            draw(model, vec![])
+        };
+        let f = frame(
+            &ctx,
+            &mut model,
+            &mut String::new(),
+            &mut String::new(),
+            1020,
+            vec![],
+        );
+        let f = click(&mut model, &f, "Local measurement evidence");
+        let f = click(&mut model, &f, "Review measurement file");
+        assert!(find_text(&f, "STAGED REVIEW · NOT IMPORTED").is_some());
+        assert!(find_text(&f, "CURRENT IMPORTED EVIDENCE").is_some());
+        assert_eq!(
+            model
+                .assessment
+                .as_ref()
+                .unwrap()
+                .baseline
+                .unwrap()
+                .median_us,
+            80_000
+        );
+        let f = click(&mut model, &f, "Use reviewed evidence");
+        assert!(model.staged_measurement.is_none() && !model.measurements_consent);
+        assert_eq!(
+            model
+                .assessment
+                .as_ref()
+                .unwrap()
+                .baseline
+                .unwrap()
+                .median_us,
+            110_000
+        );
+        assert!(find_text(
+            &f,
+            "Reviewed evidence imported. Existing route selection and plan unchanged."
+        )
+        .is_some());
+        let f = click(&mut model, &f, "Clear imported evidence and review");
+        assert!(model.round.is_none() && model.assessment.is_none());
+        assert!(find_text(&f, "No currently imported measurement evidence.").is_some());
+        assert!(model.choice == Choice::Direct);
+    }
+
     #[test]
     fn shared_plan_readiness_matches_pin_and_both_dry_run_actions() {
         let mut ui = fixture();

@@ -234,7 +234,15 @@ impl MeasurementRound {
             &preferences,
         )
     }
+    pub fn candidate_count(&self) -> usize {
+        self.candidates.len()
+    }
     pub fn target_label(&self) -> String {
+        // Do not display unbounded or invalid method text from a rejected
+        // measurement. Numeric address and valid method are local UI only.
+        if !game_id_valid(&self.target.method_id) || self.target.endpoint.port() == 0 {
+            return "Invalid target metadata (details withheld)".into();
+        }
         format!(
             "{} · {:?} · {}",
             self.target.endpoint, self.target.protocol, self.target.method_id
