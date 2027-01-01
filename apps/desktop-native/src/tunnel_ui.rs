@@ -16,6 +16,8 @@ use std::{
 
 use crate::{ACCENT_LOW, CARD, MINT, MUTED, PAPER, WARN};
 
+const CONNECT_PREFLIGHT_MAX_AGE_SECONDS: u64 = 300;
+
 enum Event {
     Discovery(Result<Discovery, String>),
     Operation(Outcome, Operation),
@@ -101,14 +103,37 @@ impl TunnelUi {
         });
     }
 
+    fn preflight_fresh_at(&self, now: Instant) -> bool {
+        self.diagnostics
+            .recent_non_conflicting_scan(now, CONNECT_PREFLIGHT_MAX_AGE_SECONDS)
+    }
+    fn can_connect_at(&self, now: Instant) -> bool {
+        self.preflight_fresh_at(now)
+            && can_connect(
+                self.discovery.as_ref(),
+                self.chosen.as_deref(),
+                self.consent,
+                self.busy,
+                self.owned.is_some(),
+            )
+    }
     fn can_connect(&self) -> bool {
-        can_connect(
-            self.discovery.as_ref(),
-            self.chosen.as_deref(),
-            self.consent,
-            self.busy,
-            self.owned.is_some(),
-        )
+        self.can_connect_at(Instant::now())
+    }
+    fn expire_preflight_at(&mut self, now: Instant) {
+        if self.owned.is_none() && !self.preflight_fresh_at(now) {
+            if (self.consent || self.probe)
+                && self
+                    .discovery
+                    .as_ref()
+                    .is_some_and(|d| !d.conflicting_tunnel)
+            {
+                self.notice =
+                    "Local profile inspection expired. Refresh and authorize again.".into();
+            }
+            self.consent = false;
+            self.probe = false;
+        }
     }
 
     fn start(&mut self, ctx: &egui::Context, action: Operation) {
@@ -179,6 +204,8 @@ impl TunnelUi {
             self.operation = None;
             match event {
                 Event::Discovery(Ok(discovery)) => {
+                    self.consent = false;
+                    self.probe = false;
                     self.diagnostics
                         .finished_scan(Some(&discovery), Instant::now());
                     self.chosen = self
@@ -258,6 +285,10 @@ impl TunnelUi {
             }
         }
         let now = Instant::now();
+        self.expire_preflight_at(now);
+        if self.owned.is_none() && self.preflight_fresh_at(now) {
+            ctx.request_repaint_after(Duration::from_secs(1));
+        }
         self.diagnostics.evidence(
             Evidence::from_observed(&self.state, self.proof.as_ref(), now),
             now,
@@ -295,6 +326,9 @@ impl TunnelUi {
                     ("PROFILE NEEDS SETUP", WARN)
                 }
                 Some(d) if d.profiles.is_empty() => ("SETUP REQUIRED", WARN),
+                Some(_) if !self.preflight_fresh_at(Instant::now()) => {
+                    ("PROFILE INSPECTION EXPIRED", WARN)
+                }
                 Some(_) => ("NOT CONNECTED BY ROUTERUNE", MUTED),
                 None => ("STATUS UNAVAILABLE", WARN),
             },
@@ -381,7 +415,11 @@ impl TunnelUi {
                 self.refresh(ctx);
             }
         });
+        let preflight_fresh = self.preflight_fresh_at(Instant::now());
         if let Some(d) = &self.discovery {
+            if !d.conflicting_tunnel && !preflight_fresh {
+                ui.label(RichText::new("Refresh the local profile inspection before authorizing or connecting (valid for 5 minutes).").small().color(WARN));
+            }
             ui.label(
                 RichText::new(format!(
                     "{} eligible manual-start profile(s)",
@@ -412,39 +450,45 @@ impl TunnelUi {
                     .as_deref()
                     .map(|id| self.profile_label(id))
                     .unwrap_or_else(|| "Choose a profile".into());
-                ui.add_enabled_ui(!self.busy && !d.conflicting_tunnel, |ui| {
-                    egui::ComboBox::from_id_salt("local-wg-profile")
-                        .width(ui.available_width().max(80.0) - 24.0)
-                        .selected_text(label)
-                        .show_ui(ui, |ui| {
-                            for p in &d.profiles {
-                                let suffix = p.uuid.chars().take(8).collect::<String>();
-                                ui.selectable_value(
-                                    &mut self.chosen,
-                                    Some(p.uuid.clone()),
-                                    format!("{} · {}", p.name, suffix),
-                                );
-                            }
-                        });
-                });
+                ui.add_enabled_ui(
+                    !self.busy && !d.conflicting_tunnel && preflight_fresh,
+                    |ui| {
+                        egui::ComboBox::from_id_salt("local-wg-profile")
+                            .width(ui.available_width().max(80.0) - 24.0)
+                            .selected_text(label)
+                            .show_ui(ui, |ui| {
+                                for p in &d.profiles {
+                                    let suffix = p.uuid.chars().take(8).collect::<String>();
+                                    ui.selectable_value(
+                                        &mut self.chosen,
+                                        Some(p.uuid.clone()),
+                                        format!("{} · {}", p.name, suffix),
+                                    );
+                                }
+                            });
+                    },
+                );
                 if old != self.chosen {
                     self.consent = false;
                     self.probe = false;
                 }
-                ui.add_enabled_ui(!self.busy && !d.conflicting_tunnel, |ui| {
-                    ui.checkbox(
-                        &mut self.consent,
-                        "I authorize this profile and accept system-wide routing changes.",
-                    );
-                    ui.checkbox(
-                        &mut self.probe,
-                        if cfg!(target_os = "windows") {
-                            "Check handshake after activation (no external probe)."
-                        } else {
-                            "Optional bound IPv4 HTTPS check via Proton ip.me."
-                        },
-                    );
-                });
+                ui.add_enabled_ui(
+                    !self.busy && !d.conflicting_tunnel && preflight_fresh,
+                    |ui| {
+                        ui.checkbox(
+                            &mut self.consent,
+                            "I authorize this profile and accept system-wide routing changes.",
+                        );
+                        ui.checkbox(
+                            &mut self.probe,
+                            if cfg!(target_os = "windows") {
+                                "Check handshake after activation (no external probe)."
+                            } else {
+                                "Optional bound IPv4 HTTPS check via Proton ip.me."
+                            },
+                        );
+                    },
+                );
             }
         }
         let button = egui::Button::new(
@@ -742,6 +786,100 @@ mod tests {
         assert!(ui.authorization_changes_locked_at(now));
         ui.discovery = None;
         assert!(ui.authorization_changes_locked_at(now));
+    }
+
+    #[test]
+    fn stale_preflight_revokes_only_idle_consent_and_requires_fresh_reauthorization() {
+        let ctx = egui::Context::default();
+        let mut ui = TunnelUi {
+            initial_scan_started: true,
+            chosen: Some("fixture".into()),
+            consent: true,
+            probe: true,
+            ..Default::default()
+        };
+        let at = Instant::now() - Duration::from_secs(301);
+        let observation = Discovery {
+            profiles: vec![Profile {
+                uuid: "fixture".into(),
+                name: "Synthetic".into(),
+            }],
+            conflicting_tunnel: false,
+            excluded_profiles: 0,
+        };
+        ui.diagnostics.finished_scan(Some(&observation), at);
+        ui.discovery = Some(observation.clone());
+        assert!(ui.can_connect_at(at + Duration::from_secs(300)));
+        assert!(!ui.can_connect_at(at + Duration::from_secs(300) + Duration::from_millis(1)));
+        ui.expire_preflight_at(Instant::now());
+        assert!(!ui.consent && !ui.probe);
+        assert!(painted_text(&mut ui, 390.0).contains("PROFILE INSPECTION EXPIRED"));
+        assert!(!ui.can_connect());
+        // Synthetic callback uses the real discovery handler, without OS calls.
+        ui.busy = true;
+        ui.tx
+            .send(Event::Discovery(Ok(observation.clone())))
+            .unwrap();
+        ui.tick(&ctx);
+        assert!(ui.preflight_fresh_at(Instant::now()));
+        assert!(!ui.can_connect());
+        // Native pointer selection of the authorization checkbox, not Connect.
+        let draw = |ui: &mut TunnelUi, events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(390.0, 800.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |frame| ui.render(frame, ctx));
+                },
+            )
+        };
+        let _ = draw(&mut ui, vec![]);
+        let f = draw(&mut ui, vec![]);
+        fn find(shape: &egui::Shape) -> Option<egui::Pos2> {
+            match shape {
+                egui::Shape::Text(t)
+                    if t.galley.text()
+                        == "I authorize this profile and accept system-wide routing changes." =>
+                {
+                    Some(t.pos + t.galley.rect.center().to_vec2())
+                }
+                egui::Shape::Vec(items) => items.iter().find_map(find),
+                _ => None,
+            }
+        }
+        let pos = f
+            .shapes
+            .iter()
+            .find_map(|s| find(&s.shape))
+            .expect("authorization checkbox label");
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let _ = draw(&mut ui, vec![egui::Event::PointerMoved(pos), button(true)]);
+        let _ = draw(&mut ui, vec![button(false)]);
+        assert!(ui.can_connect());
+        ui.owned = Some("fixture".into());
+        ui.state = State::Active("fixture-interface".into());
+        ui.probe = true;
+        ui.expire_preflight_at(Instant::now() + Duration::from_secs(301));
+        assert!(ui.consent && ui.probe && ui.blocks_quit());
+        assert!(matches!(ui.state, State::Active(_)));
+        ui.owned = None;
+        ui.busy = true;
+        let mut conflict = observation;
+        conflict.conflicting_tunnel = true;
+        ui.tx.send(Event::Discovery(Ok(conflict))).unwrap();
+        ui.tick(&ctx);
+        assert!(!ui.can_connect() && !ui.consent && !ui.probe);
     }
 
     #[test]

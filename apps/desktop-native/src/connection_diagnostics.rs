@@ -275,6 +275,7 @@ pub struct Diagnostics {
     events: VecDeque<Activity>,
     scan: Scan,
     scan_elapsed: Option<u64>,
+    scan_observed_at: Option<Instant>,
     last_observed: Option<(Operation, Observation, u64)>,
     previous_poll_state: Option<Observation>,
     previous_evidence: Evidence,
@@ -291,6 +292,7 @@ impl Diagnostics {
             events: VecDeque::new(),
             scan: Scan::Unobserved,
             scan_elapsed: None,
+            scan_observed_at: None,
             last_observed: None,
             previous_poll_state: None,
             previous_evidence: Evidence::None,
@@ -311,11 +313,13 @@ impl Diagnostics {
     pub fn begin_scan(&mut self, now: Instant) {
         self.scan = Scan::Checking;
         self.scan_elapsed = None;
+        self.scan_observed_at = None;
         self.push(ActivityKind::ScanStarted, now);
     }
     pub fn finished_scan(&mut self, discovery: Option<&Discovery>, now: Instant) {
         self.scan = discovery.map_or(Scan::Unavailable, Scan::from_discovery);
         self.scan_elapsed = Some(self.elapsed(now));
+        self.scan_observed_at = Some(now);
         self.push(ActivityKind::ScanFinished(self.scan), now);
     }
     /// Conservative recent local observation, not a guarantee that external
@@ -327,10 +331,10 @@ impl Diagnostics {
                 conflict: false,
                 ..
             }
-        ) && self.scan_elapsed.is_some_and(|at| {
-            let elapsed = self.elapsed(now);
-            elapsed >= at && elapsed - at <= max_age_seconds
-        })
+        ) && self
+            .scan_observed_at
+            .and_then(|at| now.checked_duration_since(at))
+            .is_some_and(|age| age <= std::time::Duration::from_secs(max_age_seconds))
     }
     pub fn requested(&mut self, operation: Operation, now: Instant) {
         if operation != Operation::Poll {
