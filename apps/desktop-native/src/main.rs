@@ -1,6 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod comparison_csv_ui;
 mod connection_diagnostics_ui;
+mod display_preference_ui;
 mod dry_run_plan_ui;
 mod guided_capture_ui;
 mod latency_journal_ui;
@@ -95,6 +96,7 @@ struct App {
     tunnel_ui: tunnel_ui::TunnelUi,
     ping_ui: ping_ui::PingUi,
     support_ui: support_snapshot_ui::SupportUi,
+    display_preference: display_preference_ui::DisplayPreferenceUi,
     confirm_discard_on_quit: bool,
     config: String,
     helper: PathBuf,
@@ -121,6 +123,19 @@ fn notify(ctx: &egui::Context, tx: &Sender<Event>, event: Event) {
 }
 impl App {
     fn new(ctx: &egui::Context) -> Self {
+        #[cfg(test)]
+        let store = None;
+        #[cfg(not(test))]
+        let store = routerune_desktop_native::display_preference::DisplayStore::local().ok();
+        Self::new_with_display_preference(
+            ctx,
+            display_preference_ui::DisplayPreferenceUi::new(store),
+        )
+    }
+    fn new_with_display_preference(
+        ctx: &egui::Context,
+        display_preference: display_preference_ui::DisplayPreferenceUi,
+    ) -> Self {
         let (tx, rx) = mpsc::channel();
         let mut visuals = egui::Visuals::dark();
         visuals.panel_fill = NAVY;
@@ -135,7 +150,7 @@ impl App {
         ctx.set_visuals(visuals);
         // Bound keyboard zoom to the same session-only readable presets.
         ctx.options_mut(|options| options.zoom_with_keyboard = false);
-        ctx.set_zoom_factor(1.0);
+        ctx.set_zoom_factor(display_preference.initial_scale());
         ctx.style_mut(|style| {
             style.animation_time = 0.0;
             style.spacing.item_spacing = egui::vec2(8.0, 9.0);
@@ -181,6 +196,7 @@ impl App {
             tunnel_ui: tunnel_ui::TunnelUi::default(),
             ping_ui: ping_ui::PingUi::default(),
             support_ui: support_snapshot_ui::SupportUi::default(),
+            display_preference,
             confirm_discard_on_quit: false,
             config: String::new(),
             helper: std::env::var_os("ROUTERUNE_HELPER")
@@ -678,7 +694,7 @@ impl App {
         }
     }
 
-    fn display_menu(ui: &mut egui::Ui) {
+    fn display_menu(&mut self, ui: &mut egui::Ui) {
         let current = ui.ctx().zoom_factor();
         ui.menu_button(format!("Aa {:.0}%", current * 100.0), |ui| {
             ui.label(RichText::new("Display size · this session").strong());
@@ -700,6 +716,7 @@ impl App {
                 ui.ctx().set_zoom_factor(1.0);
                 ui.close_menu();
             }
+            self.display_preference.render(ui);
             ui.label(
                 RichText::new("Ctrl + / − adjusts size. Alt+1/2/3 switches Connect workspaces. In Compare, Alt+4/5/6/7 jumps to entry, review, history or top.")
                     .small()
@@ -755,7 +772,7 @@ impl App {
                                 .strong(),
                         );
                     });
-                    Self::display_menu(ui);
+                    self.display_menu(ui);
                 });
                 ui.scope(|ui| {
                     if !header_wide {
@@ -1838,5 +1855,143 @@ mod workspace_tests {
             scroll_to_control(&ctx, &mut app, size, "Disconnect");
             assert!(app.tunnel_ui.blocks_quit());
         }
+    }
+    #[test]
+    fn actual_opt_in_display_size_survives_new_session_and_forget_preserves_recovery() {
+        use routerune_desktop_native::display_preference::{DisplaySize, DisplayStore};
+        let root = std::env::temp_dir().join(format!(
+            "routerune-native-display-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+        let store = DisplayStore::from_data_root(root).unwrap();
+        let physical = egui::vec2(340.0, 430.0);
+        let ctx = egui::Context::default();
+        let mut app = App::new_with_display_preference(
+            &ctx,
+            display_preference_ui::DisplayPreferenceUi::new(Some(store.clone())),
+        );
+        let _ = draw(&ctx, &mut app, physical, vec![]);
+        let f = draw(&ctx, &mut app, physical, vec![]);
+        let f = click(&ctx, &mut app, physical, &f, "Aa 100%");
+        let _ = click(&ctx, &mut app, physical, &f, "115% · Larger");
+        let logical = physical / 1.15;
+        let _ = draw(&ctx, &mut app, logical, vec![]);
+        let f = draw(&ctx, &mut app, logical, vec![]);
+        assert_eq!(
+            store.load().unwrap(),
+            None,
+            "changing scale alone never saves"
+        );
+        let f = click(&ctx, &mut app, logical, &f, "Aa 115%");
+        let f = click(&ctx, &mut app, logical, &f, "Remember size on device");
+        let _ = click(&ctx, &mut app, logical, &f, "Remember current size");
+        assert_eq!(store.load().unwrap(), Some(DisplaySize::Larger));
+        // A completely new window/context reads only the opted-in preset.
+        let ctx = egui::Context::default();
+        let mut app = App::new_with_display_preference(
+            &ctx,
+            display_preference_ui::DisplayPreferenceUi::new(Some(store.clone())),
+        );
+        app.tunnel_ui.fixture_uncertain_session();
+        app.workspace = ConnectWorkspace::Compare;
+        app.ping_ui
+            .fixture_draft("preserve in accessibility session");
+        let _ = draw(&ctx, &mut app, logical, vec![]);
+        let f = draw(&ctx, &mut app, logical, vec![]);
+        assert!((ctx.zoom_factor() - 1.15).abs() < 0.001);
+        let f = click(&ctx, &mut app, logical, &f, "Aa 115%");
+        let _ = click(&ctx, &mut app, logical, &f, "130% · Largest");
+        let larger = physical / 1.30;
+        let _ = draw(&ctx, &mut app, larger, vec![]);
+        let f = draw(&ctx, &mut app, larger, vec![]);
+        assert_eq!(store.load().unwrap(), Some(DisplaySize::Larger));
+        let f = click(&ctx, &mut app, larger, &f, "Aa 130%");
+        let f = click(&ctx, &mut app, larger, &f, "Remember size on device");
+        let _ = click(&ctx, &mut app, larger, &f, "Forget remembered size");
+        assert_eq!(store.load().unwrap(), None);
+        assert!(
+            (ctx.zoom_factor() - 1.30).abs() < 0.001,
+            "forget does not change current session"
+        );
+        // Close menu via Escape, retain active recovery and manual draft.
+        let f = draw(
+            &ctx,
+            &mut app,
+            larger,
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: Some(egui::Key::Escape),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(visible_text_pos(&f, "Connection controls", larger).is_some());
+        assert_eq!(
+            app.ping_ui.fixture_draft_values(),
+            ("preserve in accessibility session", "71 72 73")
+        );
+        let _ = click(&ctx, &mut app, larger, &f, "Connection controls");
+        assert!(app.tunnel_ui.blocks_quit());
+        scroll_to_control(&ctx, &mut app, larger, "Disconnect");
+        let ctx = egui::Context::default();
+        let mut fresh = App::new_with_display_preference(
+            &ctx,
+            display_preference_ui::DisplayPreferenceUi::new(Some(store)),
+        );
+        let _ = draw(&ctx, &mut fresh, physical, vec![]);
+        let _ = draw(&ctx, &mut fresh, physical, vec![]);
+        assert!((ctx.zoom_factor() - 1.0).abs() < 0.001);
+    }
+    #[test]
+    fn invalid_display_preference_falls_back_and_explicit_remember_does_not_erase_it() {
+        use routerune_desktop_native::display_preference::{DisplaySize, DisplayStore};
+        let root = std::env::temp_dir().join(format!(
+            "routerune-native-invalid-display-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+        let store = DisplayStore::from_data_root(root.clone()).unwrap();
+        store.remember(None, DisplaySize::Larger).unwrap();
+        let path = root.join("cc.sidalikharef.RouteRune/display-preference-v1.json");
+        let bad = br#"{"version":1,"scale_percent":170}"#;
+        std::fs::write(&path, bad).unwrap();
+        let ctx = egui::Context::default();
+        let mut app = App::new_with_display_preference(
+            &ctx,
+            display_preference_ui::DisplayPreferenceUi::new(Some(store)),
+        );
+        let size = egui::vec2(390.0, 560.0);
+        let _ = draw(&ctx, &mut app, size, vec![]);
+        let f = draw(&ctx, &mut app, size, vec![]);
+        assert!((ctx.zoom_factor() - 1.0).abs() < 0.001);
+        let f = click(&ctx, &mut app, size, &f, "Aa 100%");
+        let f = click(&ctx, &mut app, size, &f, "Remember size on device");
+        assert!(text_pos(&f, "No saved display size").is_some());
+        let _ = click(&ctx, &mut app, size, &f, "Remember current size");
+        assert_eq!(std::fs::read(path).unwrap(), bad);
     }
 }
