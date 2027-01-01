@@ -2547,6 +2547,7 @@ version = "0.1.0"
 dependencies = [
  "eframe",
  "gtk",
+ "libc",
  "resvg",
  "routerune-route-directory",
  "serde",
