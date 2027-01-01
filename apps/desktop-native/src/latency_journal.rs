@@ -286,6 +286,30 @@ impl PortableReview {
         self.existing.len() + self.additions.len()
     }
 }
+/// One selected position in the exact validated local journal snapshot.
+/// Identical sessions may occur; a reviewed position removes exactly one.
+pub struct DeleteReview {
+    existing: Vec<Session>,
+    index: usize,
+}
+impl DeleteReview {
+    pub fn index(&self) -> usize {
+        self.index
+    }
+    pub fn session(&self) -> Session {
+        self.existing[self.index]
+    }
+}
+/// Exact full-journal snapshot reviewed before clearing. Consumed on the
+/// explicit confirmation; an intervening write requires another review.
+pub struct ClearReview {
+    existing: Vec<Session>,
+}
+impl ClearReview {
+    pub fn count(&self) -> usize {
+        self.existing.len()
+    }
+}
 fn parse_portable(text: &str) -> Result<Vec<Session>, String> {
     if text.len() > PORTABLE_MAX_BYTES {
         return Err("Portable comparisons exceed 32 KiB. Existing data was not changed.".into());
@@ -482,6 +506,38 @@ impl Journal {
         self.write(&current)?;
         Ok(current)
     }
+    /// Read-only review of exactly the row the UI displayed. Reject an
+    /// already-stale visible snapshot before offering destructive confirmation.
+    pub fn review_delete(
+        &self,
+        displayed: &[Session],
+        index: usize,
+    ) -> Result<DeleteReview, String> {
+        if index >= displayed.len() {
+            return Err("Select an existing saved comparison.".into());
+        }
+        let existing = self.load()?;
+        if existing != displayed {
+            return Err("Local journal changed; refresh before deleting a comparison.".into());
+        }
+        Ok(DeleteReview { existing, index })
+    }
+    /// Explicit per-entry deletion. Recheck under the private lock and replace
+    /// the bounded validated document atomically, retaining every other row.
+    /// No new directory is created if the reviewed journal vanished.
+    pub fn delete_reviewed(&self, review: DeleteReview) -> Result<Vec<Session>, String> {
+        if !self.check_dir(false)? {
+            return Err("Local journal changed; refresh before deleting a comparison.".into());
+        }
+        let _lock = Lock::acquire(self.dir().join(LOCK))?;
+        let mut current = self.load()?;
+        if current != review.existing || current.get(review.index) != Some(&review.session()) {
+            return Err("Local journal changed; refresh before deleting a comparison.".into());
+        }
+        current.remove(review.index);
+        self.write(&current)?;
+        Ok(current)
+    }
     /// Explicit Save, serialized across instances and committed as a single
     /// atomic replacement. A corrupted journal is never silently overwritten.
     pub fn save(&self, session: Session) -> Result<Vec<Session>, String> {
@@ -493,8 +549,7 @@ impl Journal {
         let mut sessions = self.load()?;
         if sessions.len() >= MAX_SESSIONS {
             return Err(
-                "Journal is full. Copy the saved report or clear the journal before adding more."
-                    .into(),
+                "Journal is full. Remove unneeded saved comparisons before adding more.".into(),
             );
         }
         sessions.insert(0, session);
@@ -530,19 +585,41 @@ impl Journal {
         }
         Ok(())
     }
-    /// Clear only the validated journal after the user explicitly confirms.
-    /// No raw config, profile, app data or unrelated files are removed.
-    pub fn clear(&self) -> Result<(), String> {
+    /// Read-only review of the exact displayed entire journal.
+    pub fn review_clear(&self, displayed: &[Session]) -> Result<ClearReview, String> {
+        let existing = self.load()?;
+        if existing != displayed || existing.is_empty() {
+            return Err("Local journal changed or is empty; refresh before clearing.".into());
+        }
+        Ok(ClearReview { existing })
+    }
+    /// Explicit confirmed clear rechecks the same complete snapshot under the
+    /// existing lock. Never delete entries added after the user's review.
+    pub fn clear_reviewed(&self, review: ClearReview) -> Result<(), String> {
         if !self.check_dir(false)? {
-            return Ok(());
+            return if review.existing.is_empty() {
+                Ok(())
+            } else {
+                Err("Local journal changed; refresh before clearing.".into())
+            };
         }
         let _lock = Lock::acquire(self.dir().join(LOCK))?;
-        self.load()?;
+        if self.load()? != review.existing {
+            return Err("Local journal changed; refresh before clearing.".into());
+        }
         match fs::remove_file(self.path()) {
             Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && review.existing.is_empty() => {
+                Ok(())
+            }
             Err(_) => Err("Cannot clear journal; existing data was preserved.".into()),
         }
+    }
+    /// Compatibility for direct callers. Snapshot before locking and still
+    /// fail closed on intervening changes; native UI uses review + confirm.
+    pub fn clear(&self) -> Result<(), String> {
+        let existing = self.load()?;
+        self.clear_reviewed(ClearReview { existing })
     }
 }
 
@@ -916,5 +993,97 @@ mod tests {
             .file_type()
             .is_symlink());
         assert_eq!(fs::read_to_string(elsewhere).unwrap(), "keep");
+    }
+    #[test]
+    fn delete_reviewed_exact_position_retains_other_rows_even_with_identical_duplicates() {
+        let temp = Temp::new();
+        let journal = temp.journal();
+        let first = session(80, 60, 82, false);
+        let other = session(40, 50, 42, false);
+        journal.save(first).unwrap();
+        journal.save(other).unwrap();
+        let snapshot = journal.save(first).unwrap();
+        assert_eq!(snapshot, vec![first, other, first]);
+        let unrelated = journal.dir().join("unrelated.txt");
+        fs::write(&unrelated, "preserve").unwrap();
+        let review = journal.review_delete(&snapshot, 2).unwrap();
+        assert_eq!(review.index(), 2);
+        assert_eq!(review.session(), first);
+        assert_eq!(journal.load().unwrap(), snapshot, "review cannot write");
+        let stale_review = journal.review_delete(&snapshot, 2).unwrap();
+        assert_eq!(journal.delete_reviewed(review).unwrap(), vec![first, other]);
+        assert!(
+            journal.delete_reviewed(stale_review).is_err(),
+            "single use against exact snapshot"
+        );
+        assert_eq!(journal.load().unwrap(), vec![first, other]);
+        assert_eq!(fs::read_to_string(unrelated).unwrap(), "preserve");
+        let displayed = journal.load().unwrap();
+        let review = journal.review_delete(&displayed, 0).unwrap();
+        assert_eq!(journal.delete_reviewed(review).unwrap(), vec![other]);
+        let displayed = journal.load().unwrap();
+        assert!(journal
+            .delete_reviewed(journal.review_delete(&displayed, 0).unwrap())
+            .unwrap()
+            .is_empty());
+        assert!(journal.path().is_file(), "empty validated journal retained");
+        assert!(journal.load().unwrap().is_empty());
+    }
+
+    #[test]
+    fn per_entry_delete_rejects_stale_lock_corruption_and_missing_journal() {
+        let temp = Temp::new();
+        let journal = temp.journal();
+        let a = session(80, 60, 82, false);
+        let b = session(60, 65, 60, false);
+        let displayed = journal.save(a).unwrap();
+        let review = journal.review_delete(&displayed, 0).unwrap();
+        let newest = journal.save(b).unwrap();
+        let bytes = fs::read(journal.path()).unwrap();
+        assert!(journal.review_delete(&displayed, 0).is_err());
+        assert!(journal.review_delete(&newest, 2).is_err());
+        assert!(journal.delete_reviewed(review).is_err());
+        assert_eq!(fs::read(journal.path()).unwrap(), bytes);
+        let review = journal.review_delete(&newest, 1).unwrap();
+        let corrupt_review = journal.review_delete(&newest, 1).unwrap();
+        let missing_review = journal.review_delete(&newest, 1).unwrap();
+        let lock = Lock::acquire(journal.dir().join(LOCK)).unwrap();
+        assert!(journal.delete_reviewed(review).is_err());
+        drop(lock);
+        assert_eq!(fs::read(journal.path()).unwrap(), bytes);
+        fs::write(journal.path(), b"corrupt").unwrap();
+        assert!(journal.delete_reviewed(corrupt_review).is_err());
+        assert_eq!(fs::read(journal.path()).unwrap(), b"corrupt");
+        fs::remove_file(journal.path()).unwrap();
+        fs::remove_dir(journal.dir()).unwrap();
+        assert!(journal.delete_reviewed(missing_review).is_err());
+        assert!(
+            !journal.dir().exists(),
+            "must not recreate vanished journal"
+        );
+    }
+    #[test]
+    fn clear_all_review_never_removes_rows_added_after_confirmation_or_locked_file() {
+        let temp = Temp::new();
+        let journal = temp.journal();
+        let a = session(80, 60, 82, false);
+        let b = session(60, 65, 60, false);
+        let displayed = journal.save(a).unwrap();
+        let review = journal.review_clear(&displayed).unwrap();
+        assert_eq!(review.count(), 1);
+        assert_eq!(journal.load().unwrap(), displayed);
+        let updated = journal.save(b).unwrap();
+        let bytes = fs::read(journal.path()).unwrap();
+        assert!(journal.clear_reviewed(review).is_err());
+        assert_eq!(fs::read(journal.path()).unwrap(), bytes);
+        assert!(journal.review_clear(&displayed).is_err());
+        let lock_review = journal.review_clear(&updated).unwrap();
+        let valid_review = journal.review_clear(&updated).unwrap();
+        let lock = Lock::acquire(journal.dir().join(LOCK)).unwrap();
+        assert!(journal.clear_reviewed(lock_review).is_err());
+        assert_eq!(fs::read(journal.path()).unwrap(), bytes);
+        drop(lock);
+        journal.clear_reviewed(valid_review).unwrap();
+        assert!(!journal.path().exists());
     }
 }
