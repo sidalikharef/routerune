@@ -111,7 +111,7 @@ mod tests {
             managed: false,
             selected: true,
             consent: true,
-            connect_enabled: true,
+            connect_readiness: crate::tunnel_status::ConnectReadiness::Ready,
             operation: None,
             evidence: Evidence::from_observed(&State::Disconnected, None, now),
         };

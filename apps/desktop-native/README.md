@@ -150,6 +150,10 @@ The application creates no system configuration, services or autostart entries. 
 ## Future authenticated helper boundary
 
 The optional game-route planner still accepts only validated dry-run output. The separate Linux personal test uses NetworkManager as the existing OS privilege boundary. A game-specific adapter still needs authenticated helper operations and real-device rollback acceptance. The separate Windows service controller does not enable game-specific route Apply.
+## Why Connect is unavailable
+
+The **Next step** beneath Connect reports one prioritized observed prerequisite: pending local operation, unavailable or expired inspection, conflicting tunnel, no eligible profile, required setup, missing/invalid selection or explicit authorization. It uses the same eligibility evaluator as the button; no extra scan or network operation is run. A ready state only means the request can be made; OS authorization and activation must still succeed. Active or uncertain managed sessions keep their separate Disconnect/recovery controls. The redacted diagnostics and support snapshot include a fixed readiness category, not the profile identity, operating-system errors or credentials.
+
 ## Game and region workspace
 
 Connect starts with CS2 and a Direct / no route applied selection. Choose a custom lowercase game identifier (letters, digits, hyphens or underscores) or a preferred region. There is no bundled relay directory. A region filters manual relay choices, and is only a tie-break preference for the offline measured-route policy. It cannot override evidence.
