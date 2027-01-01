@@ -194,7 +194,7 @@ mod tests {
             managed: true,
             selected: true,
             consent: true,
-            connect_enabled: false,
+            connect_readiness: routerune_desktop_native::tunnel_status::ConnectReadiness::Managed,
             operation: None,
             evidence: Evidence::None,
         };

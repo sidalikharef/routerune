@@ -4,7 +4,7 @@
 
 use crate::{
     nm_tunnel::{Discovery, State},
-    tunnel_status::{Operation, Proof},
+    tunnel_status::{ConnectReadiness, Operation, Proof},
 };
 use std::{collections::VecDeque, time::Instant};
 
@@ -226,7 +226,7 @@ pub struct Readiness {
     pub managed: bool,
     pub selected: bool,
     pub consent: bool,
-    pub connect_enabled: bool,
+    pub connect_readiness: ConnectReadiness,
     pub operation: Option<Operation>,
     pub evidence: Evidence,
 }
@@ -261,11 +261,8 @@ impl Readiness {
         }
         if self.managed {
             "RouteRune retains selected-profile control or unresolved recovery.".into()
-        } else if self.connect_enabled {
-            "Connect currently available; OS authorization and activation still need to succeed."
-                .into()
         } else {
-            "Connect currently unavailable.".into()
+            self.connect_readiness.guidance().into()
         }
     }
 }
@@ -412,8 +409,8 @@ impl Diagnostics {
             "Linux local NetworkManager controller"
         };
         let mut report = format!(
-            "RouteRune · redacted connection diagnostics\n{platform}\nMemory-only observed categories and relative times. No profile identifiers, interface names, addresses, raw OS messages, credentials or traffic contents. Not evidence of gameplay performance.\n\nInspection: {}\nSelection: {}\nConsent: {}\nControl: {}\nLast observation: {}\nVerification: {}\nOS permission is not pre-tested by this panel.\n\nRecent lifecycle activity (relative to app start):\n",
-            self.scan_text(readiness.managed, now), readiness.selection_text(), readiness.consent_text(), readiness.control_text(), self.observation_text(now), readiness.evidence.text()
+            "RouteRune · redacted connection diagnostics\n{platform}\nMemory-only observed categories and relative times. No profile identifiers, interface names, addresses, raw OS messages, credentials or traffic contents. Not evidence of gameplay performance.\n\nInspection: {}\nSelection: {}\nConsent: {}\nControl: {}\nConnect gate: {}\nLast observation: {}\nVerification: {}\nOS permission is not pre-tested by this panel.\n\nRecent lifecycle activity (relative to app start):\n",
+            self.scan_text(readiness.managed, now), readiness.selection_text(), readiness.consent_text(), readiness.control_text(), readiness.connect_readiness.code(), self.observation_text(now), readiness.evidence.text()
         );
         if self.events.is_empty() {
             report.push_str("No retained activity.\n");
@@ -440,7 +437,7 @@ mod tests {
             managed: false,
             selected: true,
             consent: true,
-            connect_enabled: true,
+            connect_readiness: ConnectReadiness::Ready,
             operation: None,
             evidence: Evidence::None,
         }
