@@ -13,8 +13,10 @@ window or its visible tray icon. If exclusive access cannot be verified,
 no controller starts. On Linux the marker is under
 `$HOME/.local/state/cc.sidalikharef.RouteRune-controller`, and on Windows
 under `%LOCALAPPDATA%\cc.sidalikharef.RouteRune-controller`. It contains no
-PID, identifiers, credentials or connection state. The OS releases the lock
-when the controller process exits, and the unchanged empty marker is reusable.
+PID, identifiers, credentials or connection state. The controller explicitly releases its lock on normal shutdown after its
+event loop ends, even if a local child is briefly inheriting the handle. The
+OS still releases the lock on abrupt exit when its handles close. The
+unchanged empty marker is reusable.
 Do not delete that marker while a controller may be running (the app never
 unlinks it). No process is terminated or taken over automatically. This is an
 ordinary same-account launch guard, not a boundary against deliberate

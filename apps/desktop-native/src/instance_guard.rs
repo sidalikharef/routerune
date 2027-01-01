@@ -22,6 +22,19 @@ pub struct InstanceGuard {
     _file: File,
 }
 
+impl Drop for InstanceGuard {
+    fn drop(&mut self) {
+        // Called only once the normal controller lifetime has ended. On
+        // Linux a concurrent fork can temporarily inherit the same open
+        // file description before close-on-exec. Unlock explicitly rather
+        // than waiting for its last duplicate to close. If unlock fails,
+        // dropping the original handle is still the conservative fallback.
+        // Abrupt termination still relies on OS handle lifetime, and the
+        // immutable empty marker is never removed.
+        let _ = self._file.unlock();
+    }
+}
+
 impl InstanceGuard {
     pub fn local() -> Result<Self, InstanceFailure> {
         // Independent of display/journal XDG_DATA_HOME overrides so ordinary
@@ -269,7 +282,31 @@ mod tests {
             assert_eq!(result.err(), Some(InstanceFailure::AlreadyRunning));
         } else {
             assert!(result.is_ok());
+            if std::env::var_os("ROUTERUNE_TEST_INSTANCE_EXIT_WITHOUT_DROP").is_some() {
+                // Only an isolated test subprocess; intentionally bypass
+                // Rust Drop to exercise OS handle release on abnormal exit.
+                std::process::exit(0);
+            }
         }
+    }
+
+    #[test]
+    fn explicit_fixture_exit_without_drop_releases_os_lock() {
+        let root = Fixture::new();
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "instance_guard::tests::child_lock_fixture",
+                "--nocapture",
+            ])
+            .env("ROUTERUNE_TEST_INSTANCE_ROOT", &root.0)
+            .env("ROUTERUNE_TEST_INSTANCE_LOCKED", "0")
+            .env("ROUTERUNE_TEST_INSTANCE_EXIT_WITHOUT_DROP", "1")
+            .output()
+            .unwrap();
+        assert!(child.status.success());
+        assert!(InstanceGuard::acquire(&root.0).is_ok());
+        assert_eq!(fs::metadata(root.marker()).unwrap().len(), 0);
     }
 
     #[test]
@@ -296,6 +333,93 @@ mod tests {
         child(true);
         drop(first);
         child(false);
+        assert_eq!(fs::metadata(root.marker()).unwrap().len(), 0);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn inherited_handle_child_fixture() {
+        use std::io::{Read, Write};
+        let Some(raw) = std::env::var_os("ROUTERUNE_TEST_INHERITED_LOCK_FD") else {
+            return;
+        };
+        let fd: i32 = raw.to_str().unwrap().parse().unwrap();
+        // The separate fixture process intentionally has only the inherited
+        // disposable descriptor. No controller/discovery is created.
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+        assert!(flags >= 0 && flags & libc::FD_CLOEXEC == 0);
+        println!("inherited fixture ready");
+        std::io::stdout().flush().unwrap();
+        let _ = std::io::stdin().read(&mut [0u8]).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn normal_controller_end_releases_lock_even_with_inherited_child_descriptor() {
+        use std::{
+            io::{BufRead, BufReader},
+            os::{fd::AsRawFd, unix::process::CommandExt},
+            process::Stdio,
+        };
+        let root = Fixture::new();
+        let first = InstanceGuard::acquire(&root.0).unwrap();
+        let fd = first._file.as_raw_fd();
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                "instance_guard::tests::inherited_handle_child_fixture",
+                "--nocapture",
+            ])
+            .env("ROUTERUNE_TEST_INHERITED_LOCK_FD", fd.to_string())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
+        // Only in this disposable Linux fixture, make the already inherited
+        // lock descriptor survive exec, modeling the short pre-exec window
+        // left by a concurrent fork. fcntl is async-signal-safe in pre_exec.
+        unsafe {
+            command.pre_exec(move || {
+                if libc::fcntl(fd, libc::F_SETFD, 0) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let mut child = command.spawn().unwrap();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        let mut line = String::new();
+        loop {
+            line.clear();
+            assert_ne!(
+                stdout.read_line(&mut line).unwrap(),
+                0,
+                "child fixture exited early"
+            );
+            if line.contains("inherited fixture ready") {
+                break;
+            }
+        }
+        assert_eq!(
+            InstanceGuard::acquire(&root.0).err(),
+            Some(InstanceFailure::AlreadyRunning)
+        );
+        drop(first);
+        // The other process still holds the same open file description.
+        // A normal controller shutdown must nevertheless release its own
+        // ownership so an ordinary next launch can proceed immediately.
+        let reacquired = InstanceGuard::acquire(&root.0);
+        let second_blocks = reacquired.is_ok()
+            && InstanceGuard::acquire(&root.0).err() == Some(InstanceFailure::AlreadyRunning);
+        let still_running = child.try_wait().unwrap().is_none();
+        drop(child.stdin.take());
+        assert!(child.wait().unwrap().success());
+        assert!(still_running, "inherited fixture must still be alive");
+        assert!(
+            reacquired.is_ok(),
+            "normal shutdown left inherited lock: {:?}",
+            reacquired.err()
+        );
+        assert!(second_blocks, "the next controller must still be exclusive");
         assert_eq!(fs::metadata(root.marker()).unwrap().len(), 0);
     }
 
