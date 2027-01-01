@@ -37,6 +37,14 @@ A managed or uncertain personal profile always has a visible **Connection
 controls** return action from other views; blocked Quit returns to recovery
 without automatically stopping or changing a route.
 
+The always-visible **Aa** display menu offers 100%, 115% and 130% whole-interface
+size presets for this session, plus a reset. Use Ctrl + / − to step through
+the presets, or Ctrl+0 to reset. The footer reserves its actual wrapped
+height; compact windows use an independent scroll area for connection actions
+and preserve the recovery return control when browsing a different workspace.
+Display changes are local and do not persist a preference file, reset drafts,
+change authorization or affect network state.
+
 Expand **Connection diagnostics** on the Connect tab to inspect the last local profile discovery, current selection/consent and Connect control, last selected-profile state observation and verification evidence with ages. Discovery while managing a profile is labelled historical; OS permission and activation are not pre-tested. The panel does not trigger additional probes or routes. It records the last 24 observed lifecycle events in process memory, including explicit requests, real outcomes, verification expiry and state transitions (stable polling does not flood the list).
 
 Choose **Copy redacted diagnostics** to copy fixed outcome categories, candidate counts and relative timestamps to your clipboard; it excludes profile/connection IDs, interface names, addresses, raw system error strings, credentials and network contents. **Clear activity** clears only the in-memory event list, not connection state or the separate saved latency journal. Diagnostics are never written to disk or sent anywhere automatically. A local profile being active or a check succeeding is not evidence of gameplay latency improvement.
