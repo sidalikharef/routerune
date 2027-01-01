@@ -369,6 +369,39 @@ impl App {
     fn contact(ui: &mut egui::Ui) {
         ui.label(RichText::new("Contact RouteRune").strong().size(17.0));
         ui.label("Open-source software • Apache-2.0");
+        let identity = routerune_desktop_native::build_identity::BuildIdentity::current();
+        egui::Frame::new()
+            .fill(CARD)
+            .corner_radius(8)
+            .inner_margin(10)
+            .show(ui, |ui| {
+                ui.label(RichText::new("BUILD DETAILS").small().strong().color(MINT));
+                ui.label(
+                    RichText::new(format!(
+                        "Version {} · {} build",
+                        identity.version, identity.build_mode
+                    ))
+                    .strong(),
+                );
+                ui.label(format!("{} · {}", identity.platform, identity.architecture));
+                ui.label(
+                    RichText::new(identity.revision_label())
+                        .small()
+                        .color(MUTED),
+                );
+                if ui.button("Copy build details").clicked() {
+                    if let Ok(report) = identity.json() {
+                        ui.ctx().copy_text(report);
+                    }
+                }
+                ui.label(
+                    RichText::new(
+                        "Compile-time identity only; not a signature or connection verification.",
+                    )
+                    .small()
+                    .color(MUTED),
+                );
+            });
         ui.label(RichText::new("About the maintainer").strong());
         ui.label("Sid-Ali Kharef — Founder, Project Lead & Core Maintainer");
         ui.hyperlink_to("Portfolio", "https://sidalikharef.cc");
@@ -650,6 +683,19 @@ fn make_tray(
         .build()?)
 }
 fn main() -> eframe::Result<()> {
+    // Exit before loading graphics, creating tray or doing local/network checks.
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--build-info")) {
+        use std::io::Write;
+        match routerune_desktop_native::build_identity::BuildIdentity::current().json() {
+            Ok(report) => {
+                if writeln!(std::io::stdout().lock(), "{report}").is_err() {
+                    std::process::exit(1);
+                }
+            }
+            Err(_) => std::process::exit(1),
+        }
+        return Ok(());
+    }
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([390.0, 560.0])
         .with_min_inner_size([340.0, 430.0])
@@ -1015,5 +1061,51 @@ mod workspace_tests {
         let _ = draw(&ctx, &mut app, physical, vec![]);
         assert!((ctx.zoom_factor() - 1.0).abs() < 0.001);
         assert_eq!(app.tunnel_ui.fixture_readiness(), (true, true, true));
+    }
+    #[test]
+    fn compact_contact_build_identity_is_visible_and_copies_allowlisted_json() {
+        let ctx = egui::Context::default();
+        let physical = egui::vec2(340.0, 430.0);
+        let mut app = App::new(&ctx);
+        app.tab = Tab::Contact;
+        let _ = draw(&ctx, &mut app, physical, vec![]);
+        let f = draw(&ctx, &mut app, physical, vec![]);
+        let identity = routerune_desktop_native::build_identity::BuildIdentity::current();
+        assert!(text_pos(&f, "BUILD DETAILS").is_some());
+        assert!(text_pos(
+            &f,
+            &format!(
+                "Version {} · {} build",
+                identity.version, identity.build_mode
+            )
+        )
+        .is_some());
+        let pos = visible_text_pos(&f, "Copy build details", physical)
+            .expect("copy within compact viewport");
+        let event = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let _ = draw(
+            &ctx,
+            &mut app,
+            physical,
+            vec![egui::Event::PointerMoved(pos), event(true)],
+        );
+        let copied = draw(&ctx, &mut app, physical, vec![event(false)]);
+        let expected = identity.json().unwrap();
+        assert!(copied.platform_output.commands.iter().any(
+            |command| matches!(command, egui::OutputCommand::CopyText(text) if text == &expected)
+        ));
+        let json: serde_json::Value = serde_json::from_str(&expected).unwrap();
+        assert_eq!(json.as_object().unwrap().len(), 6);
+        assert!(json.get("hostname").is_none() && json.get("path").is_none());
+        ctx.set_zoom_factor(1.30);
+        let logical = physical / 1.3;
+        let _ = draw(&ctx, &mut app, logical, vec![]);
+        scroll_to_control(&ctx, &mut app, logical, "Copy build details");
+        assert_eq!(app.tab, Tab::Contact);
     }
 }
