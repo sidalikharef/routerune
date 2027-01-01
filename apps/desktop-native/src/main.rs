@@ -15,6 +15,7 @@ use std::{
     path::PathBuf,
     sync::mpsc::{self, Receiver, Sender},
     thread,
+    time::{Duration, Instant},
 };
 
 const MINT: Color32 = Color32::from_rgb(84, 246, 195);
@@ -40,7 +41,10 @@ enum ConnectWorkspace {
 }
 #[cfg_attr(not(feature = "tray"), allow(dead_code))]
 enum Event {
-    Plan(Result<Plan, String>),
+    Plan {
+        generation: u64,
+        result: Result<Plan, String>,
+    },
     Release(Result<(), String>),
     Open,
     Quit,
@@ -67,6 +71,21 @@ fn logo_rgba() -> Option<Vec<u8>> {
     }
     Some(bytes)
 }
+const MAX_DRY_RUN_AGE: Duration = Duration::from_secs(300);
+
+#[derive(Clone)]
+struct PreviewRequest {
+    generation: u64,
+    action: Action,
+    id: String,
+    config: String,
+    invalidated: bool,
+}
+struct CompletedPreview {
+    request: PreviewRequest,
+    plan: Plan,
+    observed_at: Instant,
+}
 struct App {
     tab: Tab,
     workspace: ConnectWorkspace,
@@ -81,10 +100,11 @@ struct App {
     release_origin: Option<String>,
     email: String,
     consent: bool,
-    result: Option<Plan>,
+    result: Option<CompletedPreview>,
+    pending_preview: Option<PreviewRequest>,
+    preview_generation: u64,
     notice: String,
     release_notice: String,
-    busy: bool,
     mail_busy: bool,
     tx: Sender<Event>,
     rx: Receiver<Event>,
@@ -169,9 +189,10 @@ impl App {
             email: String::new(),
             consent: false,
             result: None,
+            pending_preview: None,
+            preview_generation: 0,
             notice: String::new(),
             release_notice: String::new(),
-            busy: false,
             mail_busy: false,
             tx,
             rx,
@@ -182,26 +203,139 @@ impl App {
             _tray: tray,
         }
     }
-    fn run_preview(&mut self, ctx: &egui::Context, action: Action) {
-        if self.busy
-            || !cfg!(target_os = "linux")
-            || (action == Action::Connect && !self.relay_ui.can_preview_connect())
-            || (action == Action::Disconnect && !self.relay_ui.can_preview_disconnect())
-        {
-            return;
+    fn preview_busy(&self) -> bool {
+        self.pending_preview.is_some()
+    }
+    fn preview_allowed(&self, action: Action) -> bool {
+        cfg!(target_os = "linux")
+            && routerune_desktop_native::valid_relay_id(&self.relay_id)
+            && match action {
+                Action::Connect => self.relay_ui.can_preview_connect(),
+                Action::Disconnect => self.relay_ui.can_preview_disconnect(),
+            }
+    }
+    fn preview_selection_matches(&self, request: &PreviewRequest) -> bool {
+        !request.invalidated
+            && self.relay_id == request.id
+            && self.config == request.config
+            && self.preview_allowed(request.action)
+    }
+    fn invalidate_preview(&mut self) {
+        self.result = None;
+        if let Some(request) = &mut self.pending_preview {
+            // Keep the actual worker marked busy until its identified callback
+            // completes; invalidation never starts another helper.
+            request.invalidated = true;
+            self.notice = "Waiting for invalidated dry-run request to finish.".into();
+        } else {
+            self.notice.clear();
         }
-        let helper = self.helper.clone();
-        let id = self.relay_id.clone();
-        let config = PathBuf::from(&self.config);
-        let tx = self.tx.clone();
-        let ctx = ctx.clone();
-        self.busy = true;
+    }
+    fn begin_preview(&mut self, action: Action) -> Option<PreviewRequest> {
+        if self.preview_busy() || !self.preview_allowed(action) {
+            return None;
+        }
+        let generation = self.preview_generation.checked_add(1)?;
+        self.preview_generation = generation;
+        let request = PreviewRequest {
+            generation,
+            action,
+            id: self.relay_id.clone(),
+            config: self.config.clone(),
+            invalidated: false,
+        };
+        self.pending_preview = Some(request.clone());
         self.notice = "Checking dry-run plan…".into();
         self.result = None;
+        Some(request)
+    }
+    fn run_preview(&mut self, ctx: &egui::Context, action: Action) {
+        let Some(request) = self.begin_preview(action) else {
+            return;
+        };
+        let helper = self.helper.clone();
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
         thread::spawn(move || {
-            let result = routerune_desktop_native::preview(&helper, action, &id, Some(&config));
-            notify(&ctx, &tx, Event::Plan(result));
+            let result = routerune_desktop_native::preview(
+                &helper,
+                request.action,
+                &request.id,
+                Some(std::path::Path::new(&request.config)),
+            );
+            notify(
+                &ctx,
+                &tx,
+                Event::Plan {
+                    generation: request.generation,
+                    result,
+                },
+            );
         });
+    }
+    fn finish_preview(&mut self, generation: u64, result: Result<Plan, String>, now: Instant) {
+        if self
+            .pending_preview
+            .as_ref()
+            .is_none_or(|r| r.generation != generation)
+        {
+            // Never release or overwrite a different in-flight request.
+            return;
+        }
+        let request = self
+            .pending_preview
+            .take()
+            .expect("matched pending request");
+        self.result = None;
+        if !self.preview_selection_matches(&request) {
+            self.notice =
+                "Previous dry-run result discarded because its selection changed. Preview again."
+                    .into();
+            return;
+        }
+        match result {
+            Ok(plan) if plan.matches_selection(request.action, &request.id) => {
+                self.notice = "Dry-run only. No changes applied.".into();
+                self.result = Some(CompletedPreview {
+                    request,
+                    plan,
+                    observed_at: now,
+                });
+            }
+            Ok(_) => {
+                self.notice =
+                    "Helper result did not match the requested action and identity. Preview again."
+                        .into()
+            }
+            Err(error) => self.notice = error,
+        }
+    }
+    fn refresh_preview_lifetime(&mut self, now: Instant) {
+        let Some(completed) = &self.result else {
+            return;
+        };
+        if !self.preview_selection_matches(&completed.request) {
+            self.result = None;
+            self.notice =
+                "Previous dry-run preview discarded because its selection changed. Preview again."
+                    .into();
+        } else if now
+            .checked_duration_since(completed.observed_at)
+            .is_none_or(|age| age > MAX_DRY_RUN_AGE)
+        {
+            self.result = None;
+            self.notice =
+                "Dry-run preview expired. Preview again if needed; no changes applied.".into();
+        }
+    }
+    fn copy_preview_at(&mut self, ctx: &egui::Context, now: Instant) {
+        // The copy action must not inherit a frame's now-stale result.
+        self.refresh_preview_lifetime(now);
+        if let Some(p) = &self.result {
+            if let Ok(json) = p.plan.redacted_json() {
+                ctx.copy_text(json);
+            }
+        }
     }
     fn return_to_connection(&mut self) {
         self.tab = Tab::Connect;
@@ -273,16 +407,18 @@ impl App {
                     .color(MUTED),
             );
         });
+        let preview_busy = self.preview_busy();
         if self.relay_ui.render(
             ui,
             &mut self.relay_id,
             &mut self.config,
-            self.busy,
+            preview_busy,
             self.tunnel_ui.authorization_changes_locked(),
         ) {
-            self.result = None;
-            self.notice.clear();
+            self.invalidate_preview();
         }
+        let now = Instant::now();
+        self.refresh_preview_lifetime(now);
         if !cfg!(target_os = "linux") {
             ui.label(RichText::new("Game-specific route planning is unavailable on Windows. Personal WireGuard connection is separate.").color(MUTED));
             return;
@@ -291,7 +427,7 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             if ui
                 .add_enabled(
-                    valid && self.relay_ui.can_preview_connect() && !self.busy,
+                    valid && self.relay_ui.can_preview_connect() && !self.preview_busy(),
                     egui::Button::new("Preview connect"),
                 )
                 .clicked()
@@ -300,7 +436,7 @@ impl App {
             }
             if ui
                 .add_enabled(
-                    valid && self.relay_ui.can_preview_disconnect() && !self.busy,
+                    valid && self.relay_ui.can_preview_disconnect() && !self.preview_busy(),
                     egui::Button::new("Preview disconnect"),
                 )
                 .clicked()
@@ -312,7 +448,20 @@ impl App {
             ui.label(RichText::new(&self.notice).small().color(MUTED));
         }
         if let Some(p) = &self.result {
-            dry_run_plan_ui::render(ui, p);
+            let age = now.saturating_duration_since(p.observed_at).as_secs();
+            ui.label(
+                RichText::new(format!(
+                    "Historical dry-run preview · {age}s ago · expires after 5 min"
+                ))
+                .small()
+                .color(MUTED),
+            );
+            ui.label(RichText::new("File changes outside RouteRune are not monitored. Preview again after any configuration change.").small().color(MUTED));
+            let copy = dry_run_plan_ui::render(ui, &p.plan);
+            if copy {
+                self.copy_preview_at(ctx, Instant::now());
+            }
+            ctx.request_repaint_after(Duration::from_secs(1));
         }
     }
     fn updates(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
@@ -663,15 +812,8 @@ impl App {
     fn drain_events(&mut self, ctx: &egui::Context) {
         while let Ok(event) = self.rx.try_recv() {
             match event {
-                Event::Plan(res) => {
-                    self.busy = false;
-                    match res {
-                        Ok(plan) => {
-                            self.notice = "Dry-run only. No changes applied.".into();
-                            self.result = Some(plan)
-                        }
-                        Err(err) => self.notice = err,
-                    }
+                Event::Plan { generation, result } => {
+                    self.finish_preview(generation, result, Instant::now());
                 }
                 Event::Release(res) => {
                     self.mail_busy = false;
@@ -1354,5 +1496,210 @@ mod workspace_tests {
         assert!(viewport_has(&f, ViewportCommand::CancelClose));
         assert!(!app.confirm_discard_on_quit);
         scroll_to_control(&ctx, &mut app, logical, "Disconnect");
+    }
+    #[cfg(target_os = "linux")]
+    fn preview_fixture(action: Action, id: &str) -> Plan {
+        let steps: &[&str] = match action {
+            Action::Connect => &[
+                "ReserveOwnedIdentity",
+                "CreateNamespace",
+                "CreateWireGuardLink",
+                "MoveLinkIntoNamespace",
+                "ConfigureWireGuard",
+                "BringLoopbackUp",
+                "ConfigureAddresses",
+                "BringLinkUp",
+                "InstallNamespaceRoutes",
+                "VerifyNamespaceIsolation",
+                "MarkReady",
+            ],
+            Action::Disconnect => &[
+                "AssertOwnedIdentity",
+                "StopOwnedProcesses",
+                "DeleteOwnedLink",
+                "DeleteOwnedNamespace",
+                "ReleaseOwnership",
+            ],
+        };
+        let raw = serde_json::json!({"version":1,"action":action.name(),"status":"planned","connected":false,"changes_applied":false,"namespace":format!("rr-{id}"),"interface":format!("rrwg{id}"),"steps":steps});
+        routerune_desktop_native::parse_plan(raw.to_string().as_bytes(), action).unwrap()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn actual_preview_callbacks_are_request_bound_and_never_replace_newer_or_invalidated_plan() {
+        let ctx = egui::Context::default();
+        let size = egui::vec2(390.0, 560.0);
+        let mut app = App::new(&ctx);
+        app.workspace = ConnectWorkspace::RelayPlan;
+        app.relay_ui.fixture_manual_preview_choice();
+        app.relay_id = "fixture".into();
+        app.config = "synthetic-nonexistent.conf".into();
+        let first = app.begin_preview(Action::Connect).unwrap();
+        assert!(app.preview_busy() && app.begin_preview(Action::Connect).is_none());
+        app.tx
+            .send(Event::Plan {
+                generation: first.generation + 1,
+                result: Ok(preview_fixture(Action::Connect, "fixture")),
+            })
+            .unwrap();
+        let _ = close_frame(&ctx, &mut app, size, false);
+        assert!(app.preview_busy() && app.result.is_none());
+        app.invalidate_preview();
+        assert!(app.preview_busy() && app.begin_preview(Action::Disconnect).is_none());
+        app.tx
+            .send(Event::Plan {
+                generation: first.generation,
+                result: Ok(preview_fixture(Action::Connect, "fixture")),
+            })
+            .unwrap();
+        let _ = close_frame(&ctx, &mut app, size, false);
+        assert!(!app.preview_busy() && app.result.is_none());
+        let second = app.begin_preview(Action::Connect).unwrap();
+        assert!(second.generation > first.generation);
+        app.tx
+            .send(Event::Plan {
+                generation: first.generation,
+                result: Ok(preview_fixture(Action::Connect, "fixture")),
+            })
+            .unwrap();
+        let _ = close_frame(&ctx, &mut app, size, false);
+        assert!(app.preview_busy() && app.result.is_none());
+        // Even a valid plan from the wrong requested action is rejected.
+        app.tx
+            .send(Event::Plan {
+                generation: second.generation,
+                result: Ok(preview_fixture(Action::Disconnect, "fixture")),
+            })
+            .unwrap();
+        let _ = close_frame(&ctx, &mut app, size, false);
+        assert!(!app.preview_busy() && app.result.is_none());
+        let third = app.begin_preview(Action::Connect).unwrap();
+        app.config = "different-synthetic.conf".into();
+        app.tx
+            .send(Event::Plan {
+                generation: third.generation,
+                result: Ok(preview_fixture(Action::Connect, "fixture")),
+            })
+            .unwrap();
+        let _ = close_frame(&ctx, &mut app, size, false);
+        assert!(!app.preview_busy() && app.result.is_none());
+        let fourth = app.begin_preview(Action::Connect).unwrap();
+        app.tx
+            .send(Event::Plan {
+                generation: fourth.generation,
+                result: Err("Synthetic helper rejection.".into()),
+            })
+            .unwrap();
+        let _ = close_frame(&ctx, &mut app, size, false);
+        assert!(!app.preview_busy() && app.result.is_none() && app.notice.contains("rejection"));
+        let fifth = app.begin_preview(Action::Connect).unwrap();
+        app.tx
+            .send(Event::Plan {
+                generation: fifth.generation,
+                result: Ok(preview_fixture(Action::Connect, "fixture")),
+            })
+            .unwrap();
+        let _ = close_frame(&ctx, &mut app, size, false);
+        assert!(!app.preview_busy() && app.result.is_some());
+        let at = app.result.as_ref().unwrap().observed_at;
+        app.refresh_preview_lifetime(at + MAX_DRY_RUN_AGE);
+        assert!(app.result.is_some());
+        let valid_copy = ctx.run(egui::RawInput::default(), |ctx| {
+            app.copy_preview_at(ctx, at + MAX_DRY_RUN_AGE)
+        });
+        assert!(valid_copy.platform_output.commands.iter().any(
+            |cmd| matches!(cmd,egui::OutputCommand::CopyText(text) if !text.contains("fixture"))
+        ));
+        let stale_copy = ctx.run(egui::RawInput::default(), |ctx| {
+            app.copy_preview_at(ctx, at + MAX_DRY_RUN_AGE + Duration::from_millis(1))
+        });
+        assert!(!stale_copy
+            .platform_output
+            .commands
+            .iter()
+            .any(|cmd| matches!(cmd, egui::OutputCommand::CopyText(_))));
+        assert!(app.result.is_none() && app.notice.contains("expired"));
+        assert!(!app.preview_busy(), "expiry never runs helper");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn actual_config_reconfirmation_clears_previous_preview_and_rejects_missing_file() {
+        let ctx = egui::Context::default();
+        let size = egui::vec2(390.0, 560.0);
+        let mut app = App::new(&ctx);
+        app.workspace = ConnectWorkspace::RelayPlan;
+        app.relay_ui.fixture_manual_preview_choice();
+        app.relay_id = "fixture".into();
+        let nonexistent = std::env::temp_dir().join(format!(
+            "routerune-missing-preview-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        app.config = nonexistent.to_string_lossy().into_owned();
+        assert!(!nonexistent.exists());
+        let request = app.begin_preview(Action::Connect).unwrap();
+        app.tx
+            .send(Event::Plan {
+                generation: request.generation,
+                result: Ok(preview_fixture(Action::Connect, "fixture")),
+            })
+            .unwrap();
+        let _ = close_frame(&ctx, &mut app, size, false);
+        assert!(app.result.is_some());
+        scroll_to_control(&ctx, &mut app, size, "Copy redacted dry-run plan");
+        let f = draw(&ctx, &mut app, size, vec![]);
+        assert!(visible_text_pos(&f, "Copy redacted dry-run plan", size).is_some());
+        // Switch workspace and back to reset the scroll direction, then reach
+        // the actual config re-confirmation control.
+        app.workspace = ConnectWorkspace::Compare;
+        let _ = draw(&ctx, &mut app, size, vec![]);
+        app.workspace = ConnectWorkspace::RelayPlan;
+        let f = draw(&ctx, &mut app, size, vec![]);
+        if visible_text_pos(&f, "Use this matching local configuration", size).is_none() {
+            for _ in 0..15 {
+                let _ = draw(
+                    &ctx,
+                    &mut app,
+                    size,
+                    vec![
+                        egui::Event::PointerMoved(egui::pos2(size.x / 2.0, size.y / 2.0)),
+                        egui::Event::MouseWheel {
+                            unit: egui::MouseWheelUnit::Point,
+                            delta: egui::vec2(0.0, 120.0),
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+        }
+        let f = draw(&ctx, &mut app, size, vec![]);
+        let f = if visible_text_pos(&f, "Use this matching local configuration", size).is_none() {
+            scroll_to_control(
+                &ctx,
+                &mut app,
+                size,
+                "Use this matching local configuration",
+            );
+            draw(&ctx, &mut app, size, vec![])
+        } else {
+            f
+        };
+        let _ = click(
+            &ctx,
+            &mut app,
+            size,
+            &f,
+            "Use this matching local configuration",
+        );
+        assert!(app.result.is_none() && !app.relay_ui.can_preview_connect());
+        assert!(
+            !app.preview_busy(),
+            "manual confirmation did not run helper"
+        );
     }
 }

@@ -197,6 +197,11 @@ impl RelayUi {
         };
         ui.ctx().request_repaint();
     }
+    #[cfg(all(test, not(feature = "tray"), target_os = "linux"))]
+    pub(crate) fn fixture_manual_preview_choice(&mut self) {
+        self.choice = Choice::Manual;
+        self.config_confirmed = true;
+    }
     pub fn can_preview_connect(&self) -> bool {
         self.choice != Choice::Direct && self.config_confirmed
     }
@@ -343,7 +348,7 @@ impl RelayUi {
       if ui.text_edit_singleline(helper_id).changed(){changed=true;self.config_confirmed=false;}
       ui.label("Private WireGuard config path (local only)");
       if ui.add(egui::TextEdit::singleline(config).hint_text("/path/to/private-profile.conf")).changed(){self.config_confirmed=false;changed=true;}
-      if ui.add_enabled(!config.is_empty(),egui::Button::new("Use this matching local configuration")).clicked(){self.config_confirmed=Path::new(config.as_str()).is_file();self.notice=if self.config_confirmed{"Local config path selected; contents not copied or logged.".into()}else{"Choose an existing regular local configuration file.".into()};}
+      if ui.add_enabled(!config.is_empty(),egui::Button::new("Use this matching local configuration")).clicked(){changed=true;self.config_confirmed=Path::new(config.as_str()).is_file();self.notice=if self.config_confirmed{"Local config path selected; contents not copied or logged.".into()}else{"Choose an existing regular local configuration file.".into()};}
     }
   });
         if let Some(assessment) = &self.assessment {
