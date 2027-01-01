@@ -67,6 +67,7 @@ jobs:
             --platform "${{ matrix.platform }}" \
             --revision "$(git rev-parse HEAD)" \
             --output "dist/${{ matrix.artifact }}"
+          python packaging/verify_preview.py --bundle "dist/${{ matrix.artifact }}" --revision "$(git rev-parse HEAD)" --platform "${{ matrix.platform }}"
           python packaging/verify_build_info.py --bundle "dist/${{ matrix.artifact }}" --revision "$(git rev-parse HEAD)" --platform "${{ matrix.platform }}"
           cd "dist/${{ matrix.artifact }}"
           sha256sum -c SHA256SUMS

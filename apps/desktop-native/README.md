@@ -156,6 +156,28 @@ python3 "${XDG_DATA_HOME:-$HOME/.local/share}/routerune-preview/install-linux.py
 
 The uninstaller refuses modified/unknown files instead of deleting personal data. Use the explicit update action above for a newer preview. Wayland window app ID matches the desktop entry; actual GNOME app-menu and tray behavior still require a real desktop session.
 
+### Verify an extracted preview without running it
+
+From a trusted source checkout matching the CI checkout, use Python 3.11+
+to check the entire extracted preview before launching or installing it:
+
+```sh
+python3 apps/desktop-native/packaging/verify_preview.py --bundle /path/to/extracted-preview --revision FULL_40_CHARACTER_CI_CHECKOUT_SHA --platform linux
+```
+
+On Windows use `python` and `--platform windows`, with the path to the
+extracted Windows artifact. Use the exact checkout SHA shown by the successful
+Native desktop build run, not a value taken from untrusted bundle metadata.
+The verifier checks the fixed file inventory, file types and bounds, exact
+declared build revision/version/platform, x86-64 binary header and every
+SHA256SUMS entry. It never executes the downloaded program or installer,
+writes files, or connects to a service. This is an integrity snapshot only:
+a malicious actor could replace both a bundle and its unsigned checksums.
+It does not establish authenticity, verify a signature, prove the embedded
+binary revision, or guarantee the binary is safe to run. CI separately checks
+the freshly built executable's embedded identity. Obtain artifacts and source
+from the trusted project and do not launch if verification fails.
+
 For Windows use the unsigned portable preview executable from the Windows artifact. No RouteRune MSI installer, Authenticode signature or auto-updater exists. Keep RouteRune itself unprivileged.
 
 The application creates no system configuration, services or autostart entries. The optional verified user-local launcher is separate from actual networking; no public binary release exists yet.
